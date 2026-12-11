@@ -344,13 +344,12 @@ export const LookDevRefPanel: React.FC<LookDevRefPanelProps> = ({
             onChange={(e) => onChangeGameTexture(e.target.value as GameTextureKind)}
             className="w-full rounded border border-white/15 bg-[#1a1e28] px-2 py-1 text-[11px] text-white"
           >
-            <option value="none">Original do .GLB</option>
-            <option value="fabric">Tecido / Roupa Anime</option>
-            <option value="metal">Metal Escovado</option>
-            <option value="wood">Madeira</option>
-            <option value="stone">Pedra</option>
-            <option value="brick">Tijolos</option>
-            <option value="foliage">Folhagem</option>
+            <option value="none">Original / Pintura 3D</option>
+            <option value="anime_soft">Anime Limpo (Suave)</option>
+            <option value="manga_hatch">Hachura Mangá</option>
+            <option value="fabric">Tecido / Roupa</option>
+            <option value="metal_armor">Metal / Armadura</option>
+            <option value="stone_clay">Pedra / Argila</option>
           </select>
         </div>
       </div>

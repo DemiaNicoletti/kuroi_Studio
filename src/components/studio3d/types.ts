@@ -2,6 +2,19 @@ import * as THREE from 'three';
 import type { BoneId3D } from '../../engine/rig3dSolver';
 import type { ModularSlotId } from '../../engine/sculpt3dEngine';
 
+export type WorkspacePhase3D = 'prep' | 'stage';
+export type PrepSubTab = 'library' | 'texture' | 'weights' | 'anchor';
+export type AssetRole3D = 'character' | 'garment' | 'weapon' | 'scenario';
+export type AnchorGripPreset = 'start' | 'center' | 'end';
+
+export interface WeaponAnchorConfig {
+  targetBone: string;
+  preset: AnchorGripPreset;
+  flip180: boolean;
+  offset: [number, number, number];
+  rotDeg: [number, number, number];
+}
+
 export type ViewerMode = 'assemble' | 'rig' | 'look' | 'vfx';
 export type CamViewId = 'front' | 'diag' | 'side' | 'back' | 'top' | 'low';
 
@@ -18,13 +31,26 @@ export type GLBTransformMode = 'rotate' | 'ik' | 'translate';
 export interface ImportedAssetItem {
   id: string;
   name: string;
+  role: AssetRole3D;
   slot: ModularSlotId;
+  sentToStage: boolean;
+  equippedInStage: boolean;
   visible: boolean;
   scaleMult: number;
   baseScale: number;
   boxMinY: number;
   center: THREE.Vector3;
   object: THREE.Object3D;
+  anchorWrapper?: THREE.Group;
+  anchorConfig: WeaponAnchorConfig;
+  longestAxis?: 'x' | 'y' | 'z';
+  rawBounds?: {
+    min: [number, number, number];
+    max: [number, number, number];
+    center: [number, number, number];
+  };
+  transferredMeshes?: THREE.SkinnedMesh[];
+  boundCharacterId?: string | null;
   bones: { name: string; bone: THREE.Bone }[];
   boneGroups?: Record<string, string>;
   boneLabels?: Record<string, string>;

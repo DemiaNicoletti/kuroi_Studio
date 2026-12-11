@@ -873,6 +873,70 @@ export function downloadMeshTexturePNG(mesh: THREE.Mesh, filename = 'textura_kur
   return true;
 }
 
+/**
+ * Finds the mirrored UV intersection across local X = 0 of `referenceRoot`, enabling symmetric 3D UV painting
+ * even when UV islands are asymmetric or split across L/R meshes!
+ */
+export function findMirroredMeshHitUV(
+  referenceRoot: THREE.Object3D,
+  hit: THREE.Intersection,
+  maxDistance = 0.25
+): { mesh: THREE.Mesh; uv: THREE.Vector2 } | null {
+  referenceRoot.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(referenceRoot.matrixWorld).invert();
+  const localPt = hit.point.clone().applyMatrix4(invRoot);
+  if (Math.abs(localPt.x) < 0.004) return null;
+
+  const mirrorLocalPt = new THREE.Vector3(-localPt.x, localPt.y, localPt.z);
+  const mirrorWorldPt = mirrorLocalPt.clone().applyMatrix4(referenceRoot.matrixWorld);
+
+  const localNormal = new THREE.Vector3(0, 0, 1);
+  if (hit.face) {
+    const meshObj = hit.object as THREE.Mesh;
+    const normalMat = new THREE.Matrix3().getNormalMatrix(
+      new THREE.Matrix4().multiplyMatrices(invRoot, meshObj.matrixWorld)
+    );
+    localNormal.copy(hit.face.normal).applyMatrix3(normalMat).normalize();
+    localNormal.x = -localNormal.x;
+  }
+  const worldNormal = localNormal
+    .clone()
+    .transformDirection(referenceRoot.matrixWorld)
+    .normalize();
+
+  const rayOrigin = mirrorWorldPt.clone().addScaledVector(worldNormal, 0.14);
+  const rayDir = worldNormal.clone().negate();
+  const ray = new THREE.Raycaster(rayOrigin, rayDir, 0, 0.45);
+  ray.layers.enableAll();
+
+  const hits = ray
+    .intersectObject(referenceRoot, true)
+    .filter((h) => !h.object.userData?.isGameOutlineShell && !h.object.userData?.isRigGizmo);
+
+  for (const h of hits) {
+    if (h.uv && h.point.distanceTo(mirrorWorldPt) <= maxDistance) {
+      return { mesh: h.object as THREE.Mesh, uv: h.uv };
+    }
+  }
+
+  // Fallback: probe inward along -X/+X axis if curved side missed normal ray
+  const sideDir = new THREE.Vector3(localPt.x > 0 ? 1 : -1, 0, 0)
+    .transformDirection(referenceRoot.matrixWorld)
+    .normalize();
+  const sideOrigin = mirrorWorldPt.clone().addScaledVector(sideDir, 0.12);
+  const sideRay = new THREE.Raycaster(sideOrigin, sideDir.clone().negate(), 0, 0.35);
+  sideRay.layers.enableAll();
+  const sideHits = sideRay
+    .intersectObject(referenceRoot, true)
+    .filter((h) => !h.object.userData?.isGameOutlineShell && !h.object.userData?.isRigGizmo);
+  for (const h of sideHits) {
+    if (h.uv && h.point.distanceTo(mirrorWorldPt) <= maxDistance) {
+      return { mesh: h.object as THREE.Mesh, uv: h.uv };
+    }
+  }
+  return null;
+}
+
 // ============================================================================
 // REAL VERTEX / EDGE / FACE SELECTION, TRANSFORM & SOLIDIFY ENGINE
 // ============================================================================

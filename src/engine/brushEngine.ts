@@ -142,6 +142,21 @@ export const BRUSH_PRESETS: Record<BrushPresetId, BrushPresetConfig> = {
     jitterPos: 0,
     taperEnds: true,
   },
+  marupen: {
+    id: 'marupen',
+    label: 'Maru-Pen',
+    shortDesc: 'Bico-de-pena ultrafino de alta precisão: entra agulhado e abre até a espessura configurada.',
+    spacing: 0.024,
+    hardness: 0.99,
+    textured: false,
+    defaultSize: 4,
+    defaultOpacity: 1,
+    defaultGrain: 0,
+    defaultSmoothing: 60,
+    flowMultiplier: 1.0,
+    jitterPos: 0,
+    taperEnds: true,
+  },
   fineliner: {
     id: 'fineliner',
     label: 'Nanquim Ponta Fina',
@@ -155,6 +170,21 @@ export const BRUSH_PRESETS: Record<BrushPresetId, BrushPresetConfig> = {
     defaultSmoothing: 58,
     flowMultiplier: 1.0,
     jitterPos: 0,
+    taperEnds: true,
+  },
+  fude: {
+    id: 'fude',
+    label: 'Pincel Fude',
+    shortDesc: 'Pincel caligráfico japonês sensível à pressão: ponta agulha até traço cheio.',
+    spacing: 0.036,
+    hardness: 0.88,
+    textured: true,
+    defaultSize: 16,
+    defaultOpacity: 0.98,
+    defaultGrain: 26,
+    defaultSmoothing: 46,
+    flowMultiplier: 0.86,
+    jitterPos: 0.03,
     taperEnds: true,
   },
   sumi: {
@@ -201,6 +231,21 @@ export const BRUSH_PRESETS: Record<BrushPresetId, BrushPresetConfig> = {
     flowMultiplier: 0.12,
     jitterPos: 0,
     taperEnds: false,
+  },
+  vfx: {
+    id: 'vfx',
+    label: 'VFX Glow Cel',
+    shortDesc: 'Pincel de energia anime com aura luminosa, núcleo brilhante e pontas afinadas por pressão.',
+    spacing: 0.038,
+    hardness: 0.88,
+    textured: false,
+    defaultSize: 16,
+    defaultOpacity: 0.96,
+    defaultGrain: 0,
+    defaultSmoothing: 36,
+    flowMultiplier: 0.95,
+    jitterPos: 0.02,
+    taperEnds: true,
   },
   splatter: {
     id: 'splatter',
@@ -336,16 +381,16 @@ export function computePointerPressure(
   e: { pointerType: string; pressure: number },
   distMoved: number,
   dtMs: number,
-  prevPressure = 0.68
+  prevPressure = 0.28
 ): number {
-  if (e.pointerType === 'pen' && Number.isFinite(e.pressure) && e.pressure > 0.005) {
-    return Math.max(0.02, Math.min(1, e.pressure));
+  if (e.pointerType === 'pen' && Number.isFinite(e.pressure) && e.pressure > 0.004) {
+    return Math.max(0.015, Math.min(1, e.pressure));
   }
   const dt = Math.max(5, Math.min(120, dtMs));
   const speed = distMoved / dt; // px/ms
-  // Expressive calligraphic velocity taper for mouse/trackpad: quick flicks narrow down cleanly
-  const target = Math.max(0.14, Math.min(0.96, 0.95 - speed * 0.34));
-  return Math.max(0.1, Math.min(0.98, prevPressure * 0.48 + target * 0.52));
+  // Expressive calligraphic velocity taper for mouse/trackpad: starts thin and reaches 1.0 on deliberate strokes
+  const target = distMoved < 0.8 ? Math.max(0.18, prevPressure) : Math.max(0.1, Math.min(1, 0.98 - speed * 0.36));
+  return Math.max(0.08, Math.min(1, prevPressure * 0.42 + target * 0.58));
 }
 
 const PAPER_SIZE = 256;
@@ -412,12 +457,17 @@ function getDabSprite(
   hardness: number,
   isEraser: boolean
 ): HTMLCanvasElement {
-  const roundedD = Math.max(0.5, Math.round(diameter * 4) / 4);
+  const roundedD =
+    diameter < 6
+      ? Math.max(0.5, Math.round(diameter * 2) / 2)
+      : diameter < 24
+      ? Math.round(diameter)
+      : Math.round(diameter / 2) * 2;
   const key = `${isEraser ? 'E' : color}:${roundedD}:${hardness.toFixed(2)}`;
   const cached = dabCache.get(key);
   if (cached) return cached;
 
-  if (dabCache.size > 260) {
+  if (dabCache.size > 720) {
     const firstKey = dabCache.keys().next().value;
     if (firstKey) dabCache.delete(firstKey);
   }
@@ -466,8 +516,8 @@ function getScreentonePattern(ctx: CanvasRenderingContext2D, color: string): Can
 }
 
 export function applyPressureCurve(pressure: number, mode: PressureCurveMode = 'linear'): number {
-  const p = Math.max(0.04, Math.min(1, pressure));
-  if (mode === 'soft') return Math.pow(p, 0.58);
+  const p = Math.max(0.01, Math.min(1, pressure));
+  if (mode === 'soft') return Math.pow(p, 0.62);
   if (mode === 'firm') return Math.pow(p, 1.55);
   return p;
 }
@@ -493,7 +543,7 @@ export function stampOrganicDab(
   settings: BrushSettings,
   seedOffset = 0,
   opts?: DabOptions
-) {
+): number {
   const preset = BRUSH_PRESETS[settings.preset] ?? BRUSH_PRESETS.pencil_2b;
   const isEraser = settings.preset === 'eraser';
   const customTip = !isEraser ? getCustomBrushTip(settings.customBrushId) : null;
@@ -503,26 +553,40 @@ export function stampOrganicDab(
   const angle = opts?.angle ?? 0;
   const alphaLock = Boolean(opts?.alphaLock) && !isEraser;
 
-  const isFineInk = preset.id === 'fineliner' || preset.id === 'gpen';
-  const defaultMinRatio = preset.id === 'fineliner' ? 0.015 : preset.id === 'gpen' ? 0.018 : 0.06;
+  const isFineInk = preset.id === 'fineliner' || preset.id === 'gpen' || preset.id === 'marupen';
+  const isTaperedBrush = isFineInk || preset.id === 'fude' || preset.id === 'vfx' || preset.id === 'sumi';
+  const defaultMinRatio =
+    preset.id === 'marupen'
+      ? 0.01
+      : preset.id === 'fineliner'
+      ? 0.014
+      : preset.id === 'fude'
+      ? 0.015
+      : preset.id === 'gpen'
+      ? 0.018
+      : preset.id === 'vfx'
+      ? 0.02
+      : 0.06;
   const minSizeRatio = Math.max(0.004, Math.min(1, settings.minSizeRatio ?? defaultMinRatio));
   const taperPct = Math.max(0, Math.min(1, (settings.taperStrength ?? (preset.taperEnds ? 85 : 0)) / 100));
-  const tipSharpPct = Math.max(0, Math.min(1, (settings.tipSharpness ?? (isFineInk ? 55 : 20)) / 100));
+  const tipSharpPct = Math.max(0, Math.min(1, (settings.tipSharpness ?? (isFineInk ? 58 : preset.id === 'fude' || preset.id === 'vfx' ? 48 : 20)) / 100));
   const effHardness = Math.max(0.05, Math.min(1, settings.hardnessOverride ?? customTip?.hardness ?? preset.hardness));
   const effScatter = Math.max(0, Math.min(1, settings.scatterOverride ?? customTip?.scatter ?? 0));
   const effJitterAngle = Math.max(0, Math.min(Math.PI, settings.jitterAngleOverride ?? customTip?.jitterAngle ?? 0));
   const effFollowStroke = settings.followStrokeOverride ?? customTip?.followStroke ?? true;
 
-  // Dynamic pressure + sharp needle-tip curve + velocity taper
-  const sharpnessExp = (isFineInk ? 1.15 : 0.88) + tipSharpPct * 1.45;
-  const speedTaper =
+  // Dynamic pressure + sharp needle-tip curve + velocity taper that still reaches 100% brush.size at full pressure
+  const sharpnessExp = (isFineInk ? 1.18 : isTaperedBrush ? 1.05 : 0.88) + tipSharpPct * 1.35;
+  const rawSpeedTaper =
     taperPct > 0.02
-      ? Math.max(1 - (0.58 + tipSharpPct * 0.34) * taperPct, 1 - Math.min(0.92 * taperPct, speed * 0.022 * taperPct))
+      ? Math.max(1 - (0.58 + tipSharpPct * 0.34) * taperPct, 1 - Math.min(0.92 * taperPct, speed * 0.02 * taperPct))
       : 1;
+  const highPressBlend = Math.max(0, Math.min(1, (curvedP - 0.62) / 0.38));
+  const speedTaper = rawSpeedTaper + (1 - rawSpeedTaper) * highPressBlend;
   const pFactorSize = settings.pressureSize
-    ? minSizeRatio + (1.04 - minSizeRatio) * Math.pow(curvedP, sharpnessExp)
+    ? minSizeRatio + (1.0 - minSizeRatio) * Math.pow(curvedP, sharpnessExp)
     : Math.max(minSizeRatio, 1 - taperPct * 0.35 * (1 - curvedP));
-  const dabSize = Math.max(isFineInk ? 0.16 : 0.35, baseSize * pFactorSize * speedTaper);
+  const dabSize = Math.max(isTaperedBrush ? 0.14 : 0.35, baseSize * pFactorSize * speedTaper);
 
   const pFactorAlpha = settings.pressureOpacity ? 0.08 + 0.92 * Math.pow(curvedP, 0.95) : 1;
   let dabAlpha = settings.opacity * preset.flowMultiplier * pFactorAlpha;
@@ -540,7 +604,7 @@ export function stampOrganicDab(
         ctx.arc(x, y, Math.max(0.5, dabSize / 2), 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
-        return;
+        return dabSize;
       }
     }
     const tinted = getTintedCustomTipCanvas(customTip, settings.color, false);
@@ -572,21 +636,21 @@ export function stampOrganicDab(
       if (rot !== 0) ctx.rotate(rot);
       ctx.drawImage(tinted, -dabSize / 2, -dabSize / 2, dabSize, dabSize);
       ctx.restore();
-      return;
+      return dabSize;
     }
   }
 
   // Esfuminho (Color / Charcoal Smudge Blending Stump)
   if (preset.id === 'smudge' && !isEraser) {
     const from = opts?.smudgeFrom;
-    if (!from) return;
+    if (!from) return dabSize;
     const rad = Math.max(2, Math.ceil(dabSize / 2));
     const diam = rad * 2;
     const cw = ctx.canvas.width;
     const ch = ctx.canvas.height;
     const sx = Math.round(from.x - rad);
     const sy = Math.round(from.y - rad);
-    if (sx + diam <= 0 || sy + diam <= 0 || sx >= cw || sy >= ch) return;
+    if (sx + diam <= 0 || sy + diam <= 0 || sx >= cw || sy >= ch) return dabSize;
 
     const patch = getSmudgeBuffer(diam);
     const pctx = patch.getContext('2d')!;
@@ -597,7 +661,7 @@ export function stampOrganicDab(
     const dstY = srcY - sy;
     const copyW = Math.min(cw - srcX, diam - dstX);
     const copyH = Math.min(ch - srcY, diam - dstY);
-    if (copyW <= 1 || copyH <= 1) return;
+    if (copyW <= 1 || copyH <= 1) return dabSize;
 
     pctx.globalCompositeOperation = 'source-over';
     pctx.globalAlpha = 1;
@@ -618,7 +682,7 @@ export function stampOrganicDab(
     ctx.globalAlpha = Math.max(0.14, Math.min(0.75, settings.opacity * (0.35 + curvedP * 0.55)));
     ctx.drawImage(patch, x - rad, y - rad);
     ctx.restore();
-    return;
+    return dabSize;
   }
 
   if (preset.id === 'screentone' && !isEraser) {
@@ -633,7 +697,7 @@ export function stampOrganicDab(
       ctx.fill();
       ctx.restore();
     }
-    return;
+    return dabSize;
   }
 
   if (preset.id === 'splatter' && !isEraser) {
@@ -651,7 +715,7 @@ export function stampOrganicDab(
       ctx.fill();
     }
     ctx.restore();
-    return;
+    return dabSize;
   }
 
   let jx = x;
@@ -680,11 +744,72 @@ export function stampOrganicDab(
 
   dabAlpha = Math.max(0.015, Math.min(1, dabAlpha));
 
+  // Fast path for crisp circular ink pens (avoids expensive ctx.save/restore on every sub-pixel dab)
+  if (
+    !isEraser &&
+    !alphaLock &&
+    (preset.id === 'gpen' || preset.id === 'fineliner' || preset.id === 'marupen') &&
+    effJitterAngle === 0 &&
+    effHardness >= 0.88
+  ) {
+    const prevAlpha = ctx.globalAlpha;
+    const prevGco = ctx.globalCompositeOperation;
+    if (prevGco !== 'source-over') ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = dabAlpha;
+    ctx.fillStyle = settings.color;
+    ctx.beginPath();
+    ctx.arc(jx, jy, dabSize / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = prevAlpha;
+    if (prevGco !== 'source-over') ctx.globalCompositeOperation = prevGco;
+    return dabSize;
+  }
+
   ctx.save();
   ctx.globalCompositeOperation = isEraser ? 'destination-out' : alphaLock ? 'source-atop' : 'source-over';
   ctx.globalAlpha = dabAlpha;
 
-  if ((preset.id === 'gpen' || preset.id === 'fineliner') && !isEraser) {
+  if (preset.id === 'vfx' && !isEraser) {
+    // Luminous Anime Energy / Cel VFX brush: outer color bloom + vibrant rim + bright core
+    const bloom = getDabSprite(settings.color, Math.max(1, dabSize * 1.9), 0.08, false);
+    ctx.globalAlpha = Math.max(0.02, Math.min(0.55, dabAlpha * 0.44));
+    ctx.drawImage(bloom, jx - bloom.width / 2, jy - bloom.height / 2);
+
+    const mid = getDabSprite(settings.color, Math.max(0.6, dabSize * 1.02), 0.72, false);
+    ctx.globalAlpha = Math.max(0.04, Math.min(1, dabAlpha * 0.92));
+    ctx.drawImage(mid, jx - mid.width / 2, jy - mid.height / 2);
+
+    if (dabSize >= 1.2) {
+      const core = getDabSprite('#ffffff', Math.max(0.5, dabSize * 0.44), 0.92, false);
+      ctx.globalAlpha = Math.max(0.06, Math.min(1, dabAlpha * 0.95));
+      ctx.drawImage(core, jx - core.width / 2, jy - core.height / 2);
+    }
+  } else if (preset.id === 'fude' && !isEraser) {
+    // Calligraphic Japanese Fude Brush: needle-sharp at low pressure, rich angled calligraphic body + textured rim
+    ctx.translate(jx, jy);
+    ctx.rotate((effFollowStroke ? angle : 0) + 0.24);
+    ctx.scale(1.36, 0.74);
+    if (effHardness >= 0.85 && dabSize <= 6) {
+      ctx.fillStyle = settings.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, dabSize / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const nib = getDabSprite(settings.color, dabSize, effHardness, false);
+      ctx.drawImage(nib, -nib.width / 2, -nib.height / 2);
+      const grainRatio = settings.grain / 100;
+      if (grainRatio > 0.08 && dabSize >= 4) {
+        const edge = getDabSprite(settings.color, Math.max(1, dabSize * 0.44), 0.55, false);
+        for (let k = 0; k < 3; k++) {
+          const ox = (hash2D(x + k * 3.1 + seedOffset, y) - 0.5) * dabSize * 0.36;
+          const oy = (hash2D(y, x + k * 4.7 + seedOffset) - 0.5) * dabSize * 0.36;
+          const subTooth = samplePaperTooth(jx + ox * 1.5, jy + oy * 1.5);
+          ctx.globalAlpha = dabAlpha * (0.35 + 0.65 * subTooth) * (0.4 + 0.6 * grainRatio);
+          ctx.drawImage(edge, ox - edge.width / 2, oy - edge.height / 2);
+        }
+      }
+    }
+  } else if ((preset.id === 'gpen' || preset.id === 'fineliner' || preset.id === 'marupen') && !isEraser) {
     if (effJitterAngle > 0 && dabSize >= 1.5) {
       const nib = getDabSprite(settings.color, dabSize, effHardness, false);
       const rot = (effFollowStroke ? angle : 0) + (hash2D(jx + seedOffset, jy) - 0.5) * 2 * effJitterAngle;
@@ -762,6 +887,7 @@ export function stampOrganicDab(
   }
 
   ctx.restore();
+  return dabSize;
 }
 
 export class OrganicBrushStroke {
@@ -769,6 +895,7 @@ export class OrganicBrushStroke {
   private smoothed: StrokePoint | null = null;
   private lastStamped: StrokePoint | null = null;
   private residualDist = 0;
+  private strokeDist = 0;
   private lastAngle = 0;
   private lastTime = 0;
   private smoothedSpeed = 0;
@@ -781,16 +908,31 @@ export class OrganicBrushStroke {
     };
   }
 
+  private getEntryMultiplier(settings: BrushSettings, distAlongStroke: number): number {
+    const preset = BRUSH_PRESETS[settings.preset] ?? BRUSH_PRESETS.pencil_2b;
+    const taperPct = Math.max(0, Math.min(1, (settings.taperStrength ?? (preset.taperEnds ? 85 : 0)) / 100));
+    if (taperPct <= 0.1 || !settings.pressureSize) return 1;
+    const baseSize = settings.preset === 'eraser' ? settings.eraserSize : settings.size;
+    const rampLen = Math.max(16, baseSize * 1.7);
+    if (distAlongStroke >= rampLen) return 1;
+    const u = Math.max(0, Math.min(1, distAlongStroke / rampLen));
+    const smooth = u * u * (3 - 2 * u);
+    const floor = Math.max(0.08, 1 - 0.88 * taperPct);
+    return floor + (1 - floor) * smooth;
+  }
+
   begin(ctx: CanvasRenderingContext2D, point: StrokePoint, settings: BrushSettings, alphaLock = false) {
     this.lastRaw = { ...point };
     this.smoothed = { ...point };
     this.lastStamped = { ...point };
     this.residualDist = 0;
+    this.strokeDist = 0;
     this.lastAngle = 0;
     this.lastTime = performance.now();
     this.smoothedSpeed = 0;
     this.alphaLock = alphaLock;
-    stampOrganicDab(ctx, point.x, point.y, point.pressure, settings, 0, {
+    const pStart = Math.max(0.015, point.pressure * this.getEntryMultiplier(settings, 0));
+    stampOrganicDab(ctx, point.x, point.y, pStart, settings, 0, {
       angle: 0,
       speed: 0,
       alphaLock,
@@ -808,10 +950,10 @@ export class OrganicBrushStroke {
     const dt = Math.max(4, now - this.lastTime);
     this.lastTime = now;
 
-    const preset = BRUSH_PRESETS[settings.preset];
+    const preset = BRUSH_PRESETS[settings.preset] ?? BRUSH_PRESETS.pencil_2b;
     const smoothNorm = Math.min(0.92, Math.max(0, settings.smoothing / 115));
     const alphaPos = 1 - smoothNorm * 0.86;
-    const alphaPress = 0.28;
+    const alphaPress = 0.34;
 
     const nextSmoothed: StrokePoint = {
       x: this.smoothed.x + (rawPoint.x - this.smoothed.x) * alphaPos,
@@ -841,22 +983,25 @@ export class OrganicBrushStroke {
     const baseSize = settings.preset === 'eraser' ? settings.eraserSize : settings.size;
     const customTip = settings.preset !== 'eraser' ? getCustomBrushTip(settings.customBrushId) : null;
     const effectiveSpacing = Math.max(
-      0.02,
+      0.035,
       Math.min(0.45, settings.spacingOverride ?? (customTip ? customTip.spacing : preset.spacing))
     );
-    const step = Math.max(0.28, baseSize * effectiveSpacing);
+    const minStep = Math.max(0.55, baseSize * effectiveSpacing * 0.55);
 
     const traveled = this.residualDist;
-    let d = step - traveled;
+    let d = minStep - traveled;
     let prevX = p0.x;
     let prevY = p0.y;
+    let lastStepUsed = minStep;
 
     while (d <= dist) {
       const t = d / dist;
       const sx = p0.x + dx * t;
       const sy = p0.y + dy * t;
-      const sp = p0.pressure + (p1.pressure - p0.pressure) * t;
-      stampOrganicDab(ctx, sx, sy, sp, settings, 0, {
+      const rawP = p0.pressure + (p1.pressure - p0.pressure) * t;
+      const entryMul = this.getEntryMultiplier(settings, this.strokeDist + d);
+      const sp = Math.max(0.015, rawP * entryMul);
+      const stampedSize = stampOrganicDab(ctx, sx, sy, sp, settings, 0, {
         angle: this.lastAngle,
         speed: this.smoothedSpeed,
         alphaLock: this.alphaLock,
@@ -864,10 +1009,20 @@ export class OrganicBrushStroke {
       });
       prevX = sx;
       prevY = sy;
-      d += step;
+      // Adaptive step proportional to live dab size: dense at needle tips, ultra-fast at thick bodies
+      const maxStep =
+        stampedSize <= 10
+          ? 3.8
+          : Math.min(18, Math.max(3.8, stampedSize * Math.max(0.14, effectiveSpacing * 2.2)));
+      lastStepUsed = Math.max(
+        0.55,
+        Math.min(maxStep, Math.max(minStep, stampedSize * Math.max(0.14, effectiveSpacing * 2.4)))
+      );
+      d += lastStepUsed;
     }
 
-    this.residualDist = dist - (d - step);
+    this.strokeDist += dist;
+    this.residualDist = Math.max(0, dist - (d - lastStepUsed));
     this.lastStamped = nextSmoothed;
     this.smoothed = nextSmoothed;
     this.lastRaw = rawPoint;
@@ -877,33 +1032,37 @@ export class OrganicBrushStroke {
     if (this.smoothed) {
       const preset = BRUSH_PRESETS[settings.preset] ?? BRUSH_PRESETS.pencil_2b;
       const taperAmt = settings.taperStrength ?? (preset.taperEnds ? 85 : 0);
-      const hasTaper = taperAmt > 10;
-      const pEnd = hasTaper ? Math.min(rawPoint.pressure, 0.45) : rawPoint.pressure;
-      const midPt: StrokePoint = {
-        x: this.smoothed.x + (rawPoint.x - this.smoothed.x) * 0.45,
-        y: this.smoothed.y + (rawPoint.y - this.smoothed.y) * 0.45,
-        pressure: hasTaper ? Math.max(0.04, pEnd * 0.52) : rawPoint.pressure,
-      };
-      this.move(ctx, midPt, settings);
+      const hasTaper = taperAmt > 10 && settings.pressureSize;
       if (hasTaper) {
-        const taperPt2: StrokePoint = {
-          x: this.smoothed.x + (rawPoint.x - this.smoothed.x) * 0.78,
-          y: this.smoothed.y + (rawPoint.y - this.smoothed.y) * 0.78,
-          pressure: Math.max(0.015, pEnd * 0.22),
-        };
-        this.move(ctx, taperPt2, settings);
-        const tailPt: StrokePoint = {
-          x: rawPoint.x,
-          y: rawPoint.y,
-          pressure: Math.max(0.006, pEnd * 0.05),
-        };
-        this.move(ctx, tailPt, settings);
+        const pEnd = Math.max(0.18, Math.min(this.smoothed.pressure, 0.55));
+        const sx0 = this.smoothed.x;
+        const sy0 = this.smoothed.y;
+        const stages: [number, number][] = [
+          [0.35, Math.max(0.05, pEnd * 0.58)],
+          [0.65, Math.max(0.028, pEnd * 0.28)],
+          [0.86, Math.max(0.015, pEnd * 0.1)],
+          [1.0, 0.012],
+        ];
+        for (const [f, pr] of stages) {
+          this.move(
+            ctx,
+            {
+              x: sx0 + (rawPoint.x - sx0) * f,
+              y: sy0 + (rawPoint.y - sy0) * f,
+              pressure: pr,
+            },
+            settings
+          );
+        }
+      } else {
+        this.move(ctx, rawPoint, settings);
       }
     }
     this.lastRaw = null;
     this.smoothed = null;
     this.lastStamped = null;
     this.residualDist = 0;
+    this.strokeDist = 0;
   }
 }
 
@@ -1031,10 +1190,10 @@ export function renderVectorStrokesToCtx(
       stampOrganicDab(ctx, st.points[0].x, st.points[0].y, st.points[0].p, settings, si * 13);
     } else {
       const spacingMult = Math.max(
-        0.015,
+        0.04,
         Math.min(0.4, st.spacingOverride ?? (customTip ? customTip.spacing : presetCfg.spacing))
       );
-      const step = Math.max(0.2, st.size * spacingMult);
+      const step = Math.max(0.75, st.size * spacingMult);
       const pts = st.points;
       let residual = 0;
       let prevX = pts[0].x;

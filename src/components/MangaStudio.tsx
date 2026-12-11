@@ -8,6 +8,7 @@ import React, {
 import {
   ArrowDownToLine,
   ArrowUpToLine,
+  BookOpen,
   Brush,
   Compass,
   Download,
@@ -110,15 +111,22 @@ interface MangaStudioProps {
   studioRef: React.RefObject<MangaStudioHandle | null>;
 }
 
-interface MangaSnapshot {
-  layerImages: { id: string; data: ImageData }[];
-  layers: LayerMeta[];
-  activeLayerId: string;
-  vectors: VectorStroke[];
-  panels: MangaPanel[];
-  bubbles: MangaBubble[];
-  backgroundArt: MangaPanelArtwork | null;
-}
+type MangaSnapshot =
+  | {
+      kind: 'raster_layer';
+      layerId: string;
+      canvas: HTMLCanvasElement | null;
+    }
+  | {
+      kind: 'full';
+      layerImages: { id: string; canvas: HTMLCanvasElement | null }[];
+      layers: LayerMeta[];
+      activeLayerId: string;
+      vectors: VectorStroke[];
+      panels: MangaPanel[];
+      bubbles: MangaBubble[];
+      backgroundArt: MangaPanelArtwork | null;
+    };
 
 type MangaTool =
   | 'select'
@@ -297,6 +305,23 @@ function makeTemplatePanels(tpl: string): MangaPanel[] {
       polyPanel([{ x: 0.71, y: 0.48 }, { x: 0.96, y: 0.48 }, { x: 0.96, y: 0.94 }, { x: 0.67, y: 0.94 }], 3, 'dots_light'),
     ];
   }
+  if (tpl === 'spread_dual_6q') {
+    return [
+      polyPanel(rectToPoints(0.03, 0.06, 0.44, 0.27), 3, 'none'),
+      polyPanel(rectToPoints(0.03, 0.36, 0.44, 0.27), 3, 'none'),
+      polyPanel(rectToPoints(0.03, 0.66, 0.44, 0.28), 3, 'none'),
+      polyPanel(rectToPoints(0.53, 0.06, 0.44, 0.27), 3, 'none'),
+      polyPanel(rectToPoints(0.53, 0.36, 0.44, 0.27), 3, 'none'),
+      polyPanel(rectToPoints(0.53, 0.66, 0.44, 0.28), 3, 'none'),
+    ];
+  }
+  if (tpl === 'spread_action_wide') {
+    return [
+      polyPanel([{ x: 0.03, y: 0.06 }, { x: 0.47, y: 0.06 }, { x: 0.47, y: 0.43 }, { x: 0.03, y: 0.39 }], 3, 'none'),
+      polyPanel([{ x: 0.53, y: 0.06 }, { x: 0.97, y: 0.06 }, { x: 0.97, y: 0.39 }, { x: 0.53, y: 0.43 }], 3, 'dots_light'),
+      polyPanel([{ x: 0.03, y: 0.43 }, { x: 0.97, y: 0.43 }, { x: 0.97, y: 0.94 }, { x: 0.03, y: 0.94 }], 4, 'lines_speed'),
+    ];
+  }
   if (tpl === 'jp_4koma') {
     return [0, 1, 2, 3].map((i) =>
       polyPanel(rectToPoints(0.18, 0.08 + i * 0.22, 0.64, 0.19), 2.5, 'none')
@@ -330,11 +355,11 @@ function makeTemplatePanels(tpl: string): MangaPanel[] {
 }
 
 function getMaxLiveCanvasEdge(): number {
-  if (typeof window === 'undefined') return 3600;
+  if (typeof window === 'undefined') return 1440;
   const isSmallOrTouch =
     window.innerWidth < 768 ||
     (navigator.maxTouchPoints > 1 && window.innerWidth < 1024);
-  return isSmallOrTouch ? 2400 : 3840;
+  return isSmallOrTouch ? 1120 : 1440;
 }
 
 function computeWorkingPageDims(wMm: number, hMm: number, dpi: number) {
@@ -503,17 +528,28 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
   const freehandCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const vectorCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const guideCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cursorCircleRef = useRef<SVGCircleElement | null>(null);
+  const cursorTetherRef = useRef<SVGLineElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const bgFileInputRef = useRef<HTMLInputElement | null>(null);
   const brushImportInputRef = useRef<HTMLInputElement | null>(null);
   const floatingRefInputRef = useRef<HTMLInputElement | null>(null);
   const layerBuffersRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const nonEmptyLayersRef = useRef<Set<string>>(new Set());
+  const layerCanvasCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
 
   const strokeRef = useRef(new OrganicBrushStroke());
   const drawingRef = useRef(false);
   const strokeStartRef = useRef<{ x: number; y: number } | null>(null);
-  const lastPtrRef = useRef<{ x: number; y: number; t: number; p: number }>({ x: 0, y: 0, t: 0, p: 0.68 });
+  const lastPtrRef = useRef<{ x: number; y: number; t: number; p: number }>({ x: 0, y: 0, t: 0, p: 0.24 });
+  const hoverPtRef = useRef<{ x: number; y: number } | null>(null);
   const activeVectorStrokeRef = useRef<VectorStroke | null>(null);
+  const dirtyRectRef = useRef<{ minX: number; minY: number; maxX: number; maxY: number } | null>(null);
+  const compositeRafRef = useRef<number | null>(null);
+  const vectorRafRef = useRef<number | null>(null);
+  const cursorRafRef = useRef<number | null>(null);
+  const committedVectorCacheRef = useRef<{ canvas: HTMLCanvasElement; sig: string } | null>(null);
+  const panelClipCacheRef = useRef<{ sig: string; path: Path2D | null }>({ sig: '', path: null });
   const vectorDragRef = useRef<
     | { kind: 'node'; strokeIdx: number; nodeIdx: number }
     | { kind: 'move'; strokeIdx: number; startX: number; startY: number; origPoints: { x: number; y: number; p: number }[] }
@@ -543,8 +579,11 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
         c = makeBlankCanvas(pageW, pageH);
         layerBuffersRef.current.set(layerId, c);
       } else if (c.width !== pageW || c.height !== pageH) {
-        const resized = makeBlankCanvas(pageW, pageH, c);
+        const resized = nonEmptyLayersRef.current.has(layerId)
+          ? makeBlankCanvas(pageW, pageH, c)
+          : makeBlankCanvas(pageW, pageH);
         layerBuffersRef.current.set(layerId, resized);
+        layerCanvasCacheRef.current.delete(layerId);
         c = resized;
       }
       return c;
@@ -587,22 +626,148 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     }));
   }, [pageW, pageH]);
 
-  const compositeFreehandLayers = useCallback(() => {
-    const fc = freehandCanvasRef.current;
-    if (!fc) return;
-    const ctx = fc.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, pageW, pageH);
-    for (const ly of mangaLayers) {
-      if (!ly.visible) continue;
-      const buf = getLayerCanvas(ly.id);
-      ctx.save();
-      ctx.globalAlpha = ly.opacity;
-      ctx.globalCompositeOperation = ly.blendMode;
-      ctx.drawImage(buf, 0, 0);
-      ctx.restore();
+  const compositeFreehandLayers = useCallback(
+    (dirtyBox?: { x: number; y: number; w: number; h: number }) => {
+      const fc = freehandCanvasRef.current;
+      if (!fc) return;
+      const ctx = fc.getContext('2d');
+      if (!ctx) return;
+
+      const rx = dirtyBox ? Math.max(0, Math.floor(dirtyBox.x)) : 0;
+      const ry = dirtyBox ? Math.max(0, Math.floor(dirtyBox.y)) : 0;
+      const rw = dirtyBox ? Math.min(pageW - rx, Math.ceil(dirtyBox.w)) : pageW;
+      const rh = dirtyBox ? Math.min(pageH - ry, Math.ceil(dirtyBox.h)) : pageH;
+      if (rw <= 0 || rh <= 0) return;
+
+      ctx.clearRect(rx, ry, rw, rh);
+      for (const ly of mangaLayers) {
+        if (!ly.visible || !nonEmptyLayersRef.current.has(ly.id)) continue;
+        const buf = getLayerCanvas(ly.id);
+        ctx.save();
+        ctx.globalAlpha = ly.opacity;
+        ctx.globalCompositeOperation = ly.blendMode;
+        if (dirtyBox) {
+          ctx.drawImage(buf, rx, ry, rw, rh, rx, ry, rw, rh);
+        } else {
+          ctx.drawImage(buf, 0, 0);
+        }
+        ctx.restore();
+      }
+    },
+    [mangaLayers, getLayerCanvas, pageW, pageH]
+  );
+
+  const expandDirtyRect = useCallback(
+    (cx: number, cy: number, radius: number) => {
+      const pad = Math.ceil(radius + 12);
+      const x0 = Math.max(0, Math.floor(cx - pad));
+      const y0 = Math.max(0, Math.floor(cy - pad));
+      const x1 = Math.min(pageW, Math.ceil(cx + pad));
+      const y1 = Math.min(pageH, Math.ceil(cy + pad));
+      if (x1 <= x0 || y1 <= y0) return;
+      const cur = dirtyRectRef.current;
+      if (!cur) {
+        dirtyRectRef.current = { minX: x0, minY: y0, maxX: x1, maxY: y1 };
+      } else {
+        cur.minX = Math.min(cur.minX, x0);
+        cur.minY = Math.min(cur.minY, y0);
+        cur.maxX = Math.max(cur.maxX, x1);
+        cur.maxY = Math.max(cur.maxY, y1);
+      }
+    },
+    [pageW, pageH]
+  );
+
+  const scheduleCompositeFreehand = useCallback(
+    (cx?: number, cy?: number, radius?: number) => {
+      if (cx !== undefined && cy !== undefined) {
+        expandDirtyRect(cx, cy, radius ?? 32);
+      } else {
+        dirtyRectRef.current = { minX: 0, minY: 0, maxX: pageW, maxY: pageH };
+      }
+      if (compositeRafRef.current !== null) return;
+      compositeRafRef.current = requestAnimationFrame(() => {
+        compositeRafRef.current = null;
+        const rect = dirtyRectRef.current;
+        dirtyRectRef.current = null;
+        if (rect) {
+          compositeFreehandLayers({
+            x: rect.minX,
+            y: rect.minY,
+            w: rect.maxX - rect.minX,
+            h: rect.maxY - rect.minY,
+          });
+        } else {
+          compositeFreehandLayers();
+        }
+      });
+    },
+    [compositeFreehandLayers, expandDirtyRect, pageW, pageH]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (compositeRafRef.current !== null) cancelAnimationFrame(compositeRafRef.current);
+      if (vectorRafRef.current !== null) cancelAnimationFrame(vectorRafRef.current);
+      if (cursorRafRef.current !== null) cancelAnimationFrame(cursorRafRef.current);
+    };
+  }, []);
+
+  const drawBrushCursor = useCallback(() => {
+    const circle = cursorCircleRef.current;
+    const tether = cursorTetherRef.current;
+    const hp = hoverPtRef.current;
+    const isBrushTool = tool in BRUSH_PRESETS || tool === 'vector_pencil' || tool === 'vector_ink';
+    if (!hp || !isBrushTool) {
+      if (circle) circle.style.display = 'none';
+      if (tether) tether.style.display = 'none';
+      return;
     }
-  }, [mangaLayers, getLayerCanvas, pageW, pageH]);
+
+    const diam = tool === 'eraser' ? brush.eraserSize : brush.size;
+    const lw = Math.max(1.2, 1.35 / Math.max(0.2, zoom));
+
+    if (circle) {
+      circle.style.display = 'block';
+      circle.setAttribute('cx', hp.x.toFixed(1));
+      circle.setAttribute('cy', hp.y.toFixed(1));
+      circle.setAttribute('r', Math.max(2, diam / 2).toFixed(1));
+      circle.setAttribute('stroke', tool === 'eraser' ? 'rgba(239, 68, 68, 0.85)' : 'rgba(56, 189, 248, 0.85)');
+      circle.setAttribute('stroke-width', lw.toFixed(2));
+    }
+
+    if (tether) {
+      let showTether = false;
+      if (drawingRef.current) {
+        const prev = strokeRef.current.getPreviewState();
+        if (prev.smoothed && prev.lastRaw) {
+          const dist = Math.hypot(prev.lastRaw.x - prev.smoothed.x, prev.lastRaw.y - prev.smoothed.y);
+          if (dist > 3) {
+            showTether = true;
+            tether.style.display = 'block';
+            tether.setAttribute('x1', prev.smoothed.x.toFixed(1));
+            tether.setAttribute('y1', prev.smoothed.y.toFixed(1));
+            tether.setAttribute('x2', prev.lastRaw.x.toFixed(1));
+            tether.setAttribute('y2', prev.lastRaw.y.toFixed(1));
+            tether.setAttribute('stroke-width', lw.toFixed(2));
+          }
+        }
+      }
+      if (!showTether) tether.style.display = 'none';
+    }
+  }, [tool, brush.size, brush.eraserSize, zoom]);
+
+  const scheduleBrushCursor = useCallback(() => {
+    if (cursorRafRef.current !== null) return;
+    cursorRafRef.current = requestAnimationFrame(() => {
+      cursorRafRef.current = null;
+      drawBrushCursor();
+    });
+  }, [drawBrushCursor]);
+
+  useEffect(() => {
+    drawBrushCursor();
+  }, [drawBrushCursor]);
 
   useEffect(() => {
     compositeFreehandLayers();
@@ -624,13 +789,28 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
   const [undoCount, setUndoCount] = useState(0);
   const [redoCount, setRedoCount] = useState(0);
 
+  const captureLayerClone = useCallback(
+    (layerId: string): HTMLCanvasElement | null => {
+      if (!nonEmptyLayersRef.current.has(layerId)) return null;
+      const buf = getLayerCanvas(layerId);
+      const cached = layerCanvasCacheRef.current.get(layerId);
+      if (cached && cached.width === buf.width && cached.height === buf.height) {
+        return cached;
+      }
+      const copy = makeBlankCanvas(buf.width, buf.height, buf);
+      layerCanvasCacheRef.current.set(layerId, copy);
+      return copy;
+    },
+    [getLayerCanvas]
+  );
+
   const captureSnapshot = useCallback((): MangaSnapshot => {
-    const layerImages = mangaLayers.map((ly) => {
-      const buf = getLayerCanvas(ly.id);
-      const bctx = buf.getContext('2d')!;
-      return { id: ly.id, data: bctx.getImageData(0, 0, buf.width, buf.height) };
-    });
+    const layerImages = mangaLayers.map((ly) => ({
+      id: ly.id,
+      canvas: captureLayerClone(ly.id),
+    }));
     return {
+      kind: 'full',
       layerImages,
       layers: JSON.parse(JSON.stringify(mangaLayers)),
       activeLayerId: activeMangaLayerId,
@@ -639,23 +819,67 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       bubbles: JSON.parse(JSON.stringify(page.bubbles)),
       backgroundArt: page.backgroundArt ? { ...page.backgroundArt } : null,
     };
-  }, [mangaLayers, getLayerCanvas, activeMangaLayerId, page.vectors, page.panels, page.bubbles, page.backgroundArt]);
+  }, [mangaLayers, captureLayerClone, activeMangaLayerId, page.vectors, page.panels, page.bubbles, page.backgroundArt]);
+
+  const pushRasterLayerSnapshot = useCallback(
+    (layerId: string) => {
+      const snap: MangaSnapshot = {
+        kind: 'raster_layer',
+        layerId,
+        canvas: captureLayerClone(layerId),
+      };
+      undoStackRef.current.push(snap);
+      if (undoStackRef.current.length > 24) undoStackRef.current.shift();
+      redoStackRef.current = [];
+      nonEmptyLayersRef.current.add(layerId);
+      layerCanvasCacheRef.current.delete(layerId);
+      setUndoCount(undoStackRef.current.length);
+      setRedoCount(0);
+    },
+    [captureLayerClone]
+  );
 
   const pushMangaSnapshot = useCallback(() => {
     const snap = captureSnapshot();
     undoStackRef.current.push(snap);
     if (undoStackRef.current.length > 24) undoStackRef.current.shift();
     redoStackRef.current = [];
+    layerCanvasCacheRef.current.delete(activeMangaLayerId);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(0);
-  }, [captureSnapshot]);
+  }, [captureSnapshot, activeMangaLayerId]);
+
+  const applyRasterLayerSnapshot = useCallback(
+    (layerId: string, canvas: HTMLCanvasElement | null) => {
+      layerCanvasCacheRef.current.delete(layerId);
+      const buf = getLayerCanvas(layerId);
+      const bctx = buf.getContext('2d')!;
+      bctx.clearRect(0, 0, pageW, pageH);
+      if (canvas) {
+        bctx.drawImage(canvas, 0, 0, pageW, pageH);
+        nonEmptyLayersRef.current.add(layerId);
+      } else {
+        nonEmptyLayersRef.current.delete(layerId);
+      }
+      compositeFreehandLayers();
+    },
+    [getLayerCanvas, pageW, pageH, compositeFreehandLayers]
+  );
 
   const applyMangaSnapshot = useCallback(
     (snap: MangaSnapshot) => {
+      if (snap.kind === 'raster_layer') {
+        applyRasterLayerSnapshot(snap.layerId, snap.canvas);
+        return;
+      }
+      layerCanvasCacheRef.current.clear();
+      nonEmptyLayersRef.current.clear();
+      committedVectorCacheRef.current = null;
       for (const item of snap.layerImages) {
         const buf = makeBlankCanvas(pageW, pageH);
-        if (item.data.width === pageW && item.data.height === pageH) {
-          buf.getContext('2d')!.putImageData(item.data, 0, 0);
+        if (item.canvas) {
+          buf.getContext('2d')!.drawImage(item.canvas, 0, 0, pageW, pageH);
+          nonEmptyLayersRef.current.add(item.id);
         }
         layerBuffersRef.current.set(item.id, buf);
       }
@@ -670,26 +894,42 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       }));
       setTimeout(compositeFreehandLayers, 0);
     },
-    [pageW, pageH, compositeFreehandLayers]
+    [pageW, pageH, compositeFreehandLayers, applyRasterLayerSnapshot]
   );
 
   const handleMangaUndo = useCallback(() => {
     const prev = undoStackRef.current.pop();
     if (!prev) return;
-    redoStackRef.current.push(captureSnapshot());
+    if (prev.kind === 'raster_layer') {
+      redoStackRef.current.push({
+        kind: 'raster_layer',
+        layerId: prev.layerId,
+        canvas: captureLayerClone(prev.layerId),
+      });
+    } else {
+      redoStackRef.current.push(captureSnapshot());
+    }
     applyMangaSnapshot(prev);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
-  }, [captureSnapshot, applyMangaSnapshot]);
+  }, [captureLayerClone, captureSnapshot, applyMangaSnapshot]);
 
   const handleMangaRedo = useCallback(() => {
     const next = redoStackRef.current.pop();
     if (!next) return;
-    undoStackRef.current.push(captureSnapshot());
+    if (next.kind === 'raster_layer') {
+      undoStackRef.current.push({
+        kind: 'raster_layer',
+        layerId: next.layerId,
+        canvas: captureLayerClone(next.layerId),
+      });
+    } else {
+      undoStackRef.current.push(captureSnapshot());
+    }
     applyMangaSnapshot(next);
     setUndoCount(undoStackRef.current.length);
     setRedoCount(redoStackRef.current.length);
-  }, [captureSnapshot, applyMangaSnapshot]);
+  }, [captureLayerClone, captureSnapshot, applyMangaSnapshot]);
 
   const dragRef = useRef<
     | { kind: 'panel_move'; id: string; sx: number; sy: number; origPts: MangaPanelPoint[] }
@@ -729,6 +969,8 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       if (cancelled) return;
       const buf = getLayerCanvas(activeMangaLayerId);
       buf.getContext('2d')?.drawImage(img, 0, 0, pageW, pageH);
+      nonEmptyLayersRef.current.add(activeMangaLayerId);
+      layerCanvasCacheRef.current.delete(activeMangaLayerId);
       compositeFreehandLayers();
       setPage((p) => (p.freehandDataUrl ? { ...p, freehandDataUrl: null } : p));
     };
@@ -738,27 +980,82 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     };
   }, [page.freehandDataUrl, activeMangaLayerId, pageW, pageH, getLayerCanvas, compositeFreehandLayers]);
 
-  // Render editable vectors + active vector draft stroke
+  // Render editable vectors + active vector draft stroke (caching committed strokes for zero-lag drawing)
   const renderVectors = useCallback(() => {
     const vc = vectorCanvasRef.current;
     if (!vc) return;
     const ctx = vc.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, pageW, pageH);
-    const list = [...(page.vectors || [])];
-    if (activeVectorStrokeRef.current) {
-      list.push(activeVectorStrokeRef.current);
+
+    const committed = page.vectors || [];
+    const activeSt = activeVectorStrokeRef.current;
+    if (committed.length === 0 && !activeSt) return;
+
+    const lockedList = page.panels.filter((p) => Boolean(p.clipLocked));
+    const clipTargets =
+      lockedList.length > 0
+        ? lockedList
+        : page.clipToPanel
+        ? [page.panels.find((p) => p.id === selectedPanelId) || page.panels[0]].filter(Boolean)
+        : [];
+    const showNodes = tool === 'vector_edit' || tool === 'vector_move';
+    const clipSig = clipTargets.map((c) => `${c.id}:${getPanelPoints(c).map((pt) => `${pt.x.toFixed(3)},${pt.y.toFixed(3)}`).join(';')}`).join('|');
+    const sig = `${pageW}x${pageH}:${showNodes}:${selectedVec?.strokeIdx ?? -1}:${selectedVec?.nodeIdx ?? -1}:${clipSig}:${committed.length}:${committed[committed.length - 1]?.id ?? ''}`;
+
+    const applyClip = (c: CanvasRenderingContext2D) => {
+      if (clipTargets.length === 0) return false;
+      c.save();
+      c.beginPath();
+      for (const pn of clipTargets) {
+        const pts = getPanelPoints(pn);
+        c.moveTo(pts[0].x * pageW, pts[0].y * pageH);
+        pts.slice(1).forEach((pt) => c.lineTo(pt.x * pageW, pt.y * pageH));
+        c.closePath();
+      }
+      c.clip();
+      return true;
+    };
+
+    if (committed.length > 0) {
+      let cache = committedVectorCacheRef.current;
+      // Rebuild cache whenever committed strokes/clip/edit state changes or when actively dragging vector nodes
+      if (!cache || cache.sig !== sig || vectorDragRef.current) {
+        const buf =
+          cache && cache.canvas.width === pageW && cache.canvas.height === pageH
+            ? cache.canvas
+            : makeBlankCanvas(pageW, pageH);
+        const cctx = buf.getContext('2d')!;
+        cctx.clearRect(0, 0, pageW, pageH);
+        const clipped = applyClip(cctx);
+        renderVectorStrokesToCtx(
+          cctx,
+          committed,
+          showNodes,
+          selectedVec?.strokeIdx ?? -1,
+          selectedVec?.nodeIdx ?? -1
+        );
+        if (clipped) cctx.restore();
+        cache = { canvas: buf, sig };
+        committedVectorCacheRef.current = cache;
+      }
+      ctx.drawImage(cache.canvas, 0, 0);
     }
-    if (list.length > 0) {
-      renderVectorStrokesToCtx(
-        ctx,
-        list,
-        tool === 'vector_edit' || tool === 'vector_move',
-        selectedVec?.strokeIdx ?? -1,
-        selectedVec?.nodeIdx ?? -1
-      );
+
+    if (activeSt) {
+      const clipped = applyClip(ctx);
+      renderVectorStrokesToCtx(ctx, [activeSt], false, -1, -1);
+      if (clipped) ctx.restore();
     }
-  }, [page.vectors, pageW, pageH, tool, selectedVec]);
+  }, [page.vectors, page.panels, page.clipToPanel, selectedPanelId, pageW, pageH, tool, selectedVec]);
+
+  const scheduleVectorRender = useCallback(() => {
+    if (vectorRafRef.current !== null) return;
+    vectorRafRef.current = requestAnimationFrame(() => {
+      vectorRafRef.current = null;
+      renderVectors();
+    });
+  }, [renderVectors]);
 
   useEffect(() => {
     renderVectors();
@@ -782,22 +1079,39 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       renderPerspectiveGuidesToCtx(ctx, pageW, pageH, perspGuide);
     }
 
-    // Highlight active clipping panel when "Prender Arte no Quadro" is ON
-    if (page.clipToPanel) {
-      const targetPn = page.panels.find((p) => p.id === selectedPanelId) || page.panels[0];
-      if (targetPn) {
-        const pts = getPanelPoints(targetPn);
-        ctx.save();
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
-        ctx.lineWidth = 3;
-        ctx.setLineDash([8, 6]);
-        ctx.beginPath();
-        ctx.moveTo(pts[0].x * pageW, pts[0].y * pageH);
-        pts.slice(1).forEach((pt) => ctx.lineTo(pt.x * pageW, pt.y * pageH));
-        ctx.closePath();
-        ctx.stroke();
-        ctx.restore();
-      }
+    // Highlight every individually locked panel (clipLocked) + legacy clipToPanel
+    const lockedSet = page.panels
+      .map((pn, idx) => ({ pn, idx }))
+      .filter(({ pn }) => Boolean(pn.clipLocked));
+    const drawLockBadge = (pn: MangaPanel, label: string, strokeCol: string) => {
+      const pts = getPanelPoints(pn);
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = Math.max(2.5, 3 * pageVisualScale);
+      ctx.setLineDash([8, 5]);
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * pageW, pts[0].y * pageH);
+      pts.slice(1).forEach((pt) => ctx.lineTo(pt.x * pageW, pt.y * pageH));
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const b = getPanelBounds(pts);
+      const bx = b.minX * pageW + 8;
+      const by = b.minY * pageH + 8;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.fillRect(bx, by, 72, 20);
+      ctx.fillStyle = '#38bdf8';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText(label, bx + 6, by + 14);
+      ctx.restore();
+    };
+    if (lockedSet.length > 0) {
+      lockedSet.forEach(({ pn, idx }) => drawLockBadge(pn, `TRAVADO Q${idx + 1}`, 'rgba(56, 189, 248, 0.92)'));
+    } else if (page.clipToPanel) {
+      const targetIdx = page.panels.findIndex((p) => p.id === selectedPanelId);
+      const idx = targetIdx >= 0 ? targetIdx : 0;
+      const targetPn = page.panels[idx];
+      if (targetPn) drawLockBadge(targetPn, `PRESO Q${idx + 1}`, 'rgba(56, 189, 248, 0.9)');
     }
 
     if (linePreview) {
@@ -828,7 +1142,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       ctx.fill();
       ctx.restore();
     }
-  }, [perspGuide, page.clipToPanel, page.panels, selectedPanelId, pageW, pageH, linePreview, knifePreview, tool, brush.color, brush.size]);
+  }, [perspGuide, page.clipToPanel, page.panels, selectedPanelId, pageW, pageH, pageVisualScale, linePreview, knifePreview, tool, brush.color, brush.size]);
 
   // Krita-aligned shortcuts, Space+drag pan, Undo/Redo, Brush size, Fit view
   useEffect(() => {
@@ -1066,11 +1380,15 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
         skipNextDimRescaleRef.current = true;
       }
       layerBuffersRef.current.clear();
+      nonEmptyLayersRef.current.clear();
+      layerCanvasCacheRef.current.clear();
+      dirtyRectRef.current = null;
       const incomingLayers: LayerMeta[] =
         data.layers && data.layers.length > 0 ? data.layers : createDefaultMangaLayers();
       for (const ly of incomingLayers as (LayerMeta & { dataUrl?: string | null })[]) {
         const buf = makeBlankCanvas(impDims.w, impDims.h);
         if (ly.dataUrl) {
+          nonEmptyLayersRef.current.add(ly.id);
           await new Promise<void>((resolve) => {
             const img = new Image();
             img.onload = () => {
@@ -1085,6 +1403,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       }
       if (!data.layers && data.freehandDataUrl) {
         const targetId = incomingLayers[1]?.id || incomingLayers[0].id;
+        nonEmptyLayersRef.current.add(targetId);
         let buf = layerBuffersRef.current.get(targetId);
         if (!buf) {
           buf = makeBlankCanvas(impDims.w, impDims.h);
@@ -1108,7 +1427,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
         layers: incomingLayers.map(({ dataUrl: _d, ...meta }: any) => meta),
         activeLayerId: data.activeLayerId || incomingLayers[incomingLayers.length - 1].id,
       });
-      setTimeout(compositeFreehandLayers, 0);
+      setTimeout(() => compositeFreehandLayers(), 0);
     },
     insertArtworkFromBridge: (
       dataUrl: string,
@@ -1174,7 +1493,12 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       opacity: p.defaultOpacity,
       grain: p.defaultGrain,
       smoothing: p.defaultSmoothing,
-      pressureOpacity: presetId !== 'gpen' && presetId !== 'fineliner' && presetId !== 'sumi',
+      pressureOpacity:
+        presetId !== 'gpen' &&
+        presetId !== 'fineliner' &&
+        presetId !== 'marupen' &&
+        presetId !== 'fude' &&
+        presetId !== 'sumi',
       spacingOverride: undefined,
       hardnessOverride: undefined,
       taperStrength: undefined,
@@ -1249,16 +1573,37 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
   };
 
   const applyPanelClipIfEnabled = (ctx: CanvasRenderingContext2D) => {
-    if (!page.clipToPanel) return false;
-    const pn = page.panels.find((p) => p.id === selectedPanelId) || page.panels[0];
-    if (!pn) return false;
-    const pts = getPanelPoints(pn);
+    const lockedPanels = page.panels.filter((p) => Boolean(p.clipLocked));
+    const clipTargets =
+      lockedPanels.length > 0
+        ? lockedPanels
+        : page.clipToPanel
+        ? [page.panels.find((p) => p.id === selectedPanelId) || page.panels[0]].filter(Boolean)
+        : [];
+    if (clipTargets.length === 0) return false;
+    const sig = `${pageW}x${pageH}|${clipTargets
+      .map(
+        (pn) =>
+          `${pn.id}:${getPanelPoints(pn)
+            .map((pt) => `${pt.x.toFixed(4)},${pt.y.toFixed(4)}`)
+            .join(';')}`
+      )
+      .join('|')}`;
+    let path = panelClipCacheRef.current.sig === sig ? panelClipCacheRef.current.path : null;
+    if (!path) {
+      path = new Path2D();
+      for (const pn of clipTargets) {
+        const pts = getPanelPoints(pn);
+        path.moveTo(pts[0].x * pageW, pts[0].y * pageH);
+        for (let i = 1; i < pts.length; i++) {
+          path.lineTo(pts[i].x * pageW, pts[i].y * pageH);
+        }
+        path.closePath();
+      }
+      panelClipCacheRef.current = { sig, path };
+    }
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x * pageW, pts[0].y * pageH);
-    pts.slice(1).forEach((pt) => ctx.lineTo(pt.x * pageW, pt.y * pageH));
-    ctx.closePath();
-    ctx.clip();
+    ctx.clip(path);
     return true;
   };
 
@@ -1370,7 +1715,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     }
 
     const now = performance.now();
-    const press = computePointerPressure(e, 0, 16, 0.72);
+    const press = computePointerPressure(e, 0, 16, 0.24);
     strokeStartRef.current = { x: px, y: py };
     lastPtrRef.current = { x: px, y: py, t: now, p: press };
 
@@ -1409,7 +1754,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const lctx = layerBuf.getContext('2d')!;
 
     if (tool === 'fx_focus') {
-      pushMangaSnapshot();
+      pushRasterLayerSnapshot(activeMangaLayerId);
       const clipped = applyPanelClipIfEnabled(lctx);
       lctx.save();
       lctx.globalCompositeOperation = activeMangaLayer.alphaLock ? 'source-atop' : 'source-over';
@@ -1421,7 +1766,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       return;
     }
     if (tool === 'fx_impact') {
-      pushMangaSnapshot();
+      pushRasterLayerSnapshot(activeMangaLayerId);
       const clipped = applyPanelClipIfEnabled(lctx);
       lctx.save();
       lctx.globalCompositeOperation = activeMangaLayer.alphaLock ? 'source-atop' : 'source-over';
@@ -1433,7 +1778,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       return;
     }
     if (tool === 'fx_aura') {
-      pushMangaSnapshot();
+      pushRasterLayerSnapshot(activeMangaLayerId);
       const clipped = applyPanelClipIfEnabled(lctx);
       lctx.save();
       lctx.globalCompositeOperation = activeMangaLayer.alphaLock ? 'source-atop' : 'source-over';
@@ -1450,7 +1795,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       return;
     }
 
-    pushMangaSnapshot();
+    pushRasterLayerSnapshot(activeMangaLayerId);
     drawingRef.current = true;
     const isPenEraser = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
     const activeSettings: BrushSettings = isPenEraser
@@ -1464,7 +1809,13 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       Boolean(activeMangaLayer.alphaLock)
     );
     if (clipped) lctx.restore();
-    compositeFreehandLayers();
+    const r = Math.max(brush.size, brush.eraserSize) * 1.5 + 24;
+    compositeFreehandLayers({
+      x: Math.max(0, Math.floor(px - r)),
+      y: Math.max(0, Math.floor(py - r)),
+      w: Math.ceil(r * 2),
+      h: Math.ceil(r * 2),
+    });
   };
 
   const handleFreehandMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1535,6 +1886,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const rawPt = strokeStartRef.current
       ? snapStrokePointToRulers(strokeStartRef.current, { x: px, y: py }, pageW, pageH, perspGuide, false)
       : { x: px, y: py };
+    if (e.pointerType !== 'touch') {
+      hoverPtRef.current = { x: rawPt.x, y: rawPt.y };
+      scheduleBrushCursor();
+    }
     const distMoved = Math.hypot(rawPt.x - lastPtrRef.current.x, rawPt.y - lastPtrRef.current.y);
     const press = computePointerPressure(e, distMoved, now - lastPtrRef.current.t, lastPtrRef.current.p);
     lastPtrRef.current = { x: rawPt.x, y: rawPt.y, t: now, p: press };
@@ -1545,7 +1900,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       if (Math.hypot(rawPt.x - last.x, rawPt.y - last.y) >= 3.5 || Math.abs(press - last.p) >= 0.08) {
         if (pts.length < 900) {
           pts.push({ x: rawPt.x, y: rawPt.y, p: press });
-          renderVectors();
+          scheduleVectorRender();
         }
       }
       return;
@@ -1558,10 +1913,31 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const activeSettings: BrushSettings = isPenEraser
       ? { ...brush, preset: 'eraser', customBrushId: undefined }
       : { ...brush, preset: tool as BrushPresetId };
+    const dirtyR = Math.max(brush.size, brush.eraserSize) * 1.5 + 24;
+    const prevSmoothed = strokeRef.current.getPreviewState().smoothed;
+    if (prevSmoothed) expandDirtyRect(prevSmoothed.x, prevSmoothed.y, dirtyR);
     const clipped = applyPanelClipIfEnabled(lctx);
-    strokeRef.current.move(lctx, { x: rawPt.x, y: rawPt.y, pressure: press }, activeSettings);
-    if (clipped) lctx.restore();
-    compositeFreehandLayers();
+    const coalesced = (e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents?.();
+    if (coalesced && coalesced.length > 1) {
+      for (const ce of coalesced) {
+        const cpt = clientToPageNorm(ce.clientX, ce.clientY);
+        const cRaw = strokeStartRef.current
+          ? snapStrokePointToRulers(strokeStartRef.current, { x: cpt.px, y: cpt.py }, pageW, pageH, perspGuide, false)
+          : { x: cpt.px, y: cpt.py };
+        const cDist = Math.hypot(cRaw.x - lastPtrRef.current.x, cRaw.y - lastPtrRef.current.y);
+        const cNow = ce.timeStamp || now;
+        const cPress = computePointerPressure(ce, cDist, Math.max(2, cNow - lastPtrRef.current.t), lastPtrRef.current.p);
+        lastPtrRef.current = { x: cRaw.x, y: cRaw.y, t: cNow, p: cPress };
+        strokeRef.current.move(lctx, { x: cRaw.x, y: cRaw.y, pressure: cPress }, activeSettings);
+        expandDirtyRect(cRaw.x, cRaw.y, dirtyR);
+      }
+      if (clipped) lctx.restore();
+      scheduleCompositeFreehand(lastPtrRef.current.x, lastPtrRef.current.y, dirtyR);
+    } else {
+      strokeRef.current.move(lctx, { x: rawPt.x, y: rawPt.y, pressure: press }, activeSettings);
+      if (clipped) lctx.restore();
+      scheduleCompositeFreehand(rawPt.x, rawPt.y, dirtyR);
+    }
   };
 
   const handleFreehandUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1595,6 +1971,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
               cutCount++;
               const pA = polyPanel(split[0], pn.borderWidth, pn.screentone);
               const pB = polyPanel(split[1], pn.borderWidth, 'none');
+              if (pn.clipLocked) {
+                pA.clipLocked = true;
+                pB.clipLocked = true;
+              }
               if (pn.artwork) pA.artwork = pn.artwork;
               nextPanels.push(pA, pB);
             } else {
@@ -1611,7 +1991,7 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const layerBuf = getLayerCanvas(activeMangaLayerId);
     const lctx = layerBuf.getContext('2d')!;
     if (lineStartRef.current && linePreview) {
-      pushMangaSnapshot();
+      pushRasterLayerSnapshot(activeMangaLayerId);
       const clipped = applyPanelClipIfEnabled(lctx);
       if (tool === 'fx_speed') {
         lctx.save();
@@ -1641,15 +2021,24 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     }
 
     if (drawingRef.current && activeVectorStrokeRef.current) {
+      if (vectorRafRef.current !== null) {
+        cancelAnimationFrame(vectorRafRef.current);
+        vectorRafRef.current = null;
+      }
       const committed = activeVectorStrokeRef.current;
       activeVectorStrokeRef.current = null;
       drawingRef.current = false;
       strokeStartRef.current = null;
       setPage((p) => ({ ...p, vectors: [...(p.vectors || []), committed] }));
+      scheduleBrushCursor();
       return;
     }
 
     if (!drawingRef.current) return;
+    if (compositeRafRef.current !== null) {
+      cancelAnimationFrame(compositeRafRef.current);
+      compositeRafRef.current = null;
+    }
     const { px, py } = clientToPageNorm(e.clientX, e.clientY);
     const endPt = strokeStartRef.current
       ? snapStrokePointToRulers(strokeStartRef.current, { x: px, y: py }, pageW, pageH, perspGuide, false)
@@ -1658,6 +2047,11 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const activeSettings: BrushSettings = isPenEraser
       ? { ...brush, preset: 'eraser', customBrushId: undefined }
       : { ...brush, preset: tool as BrushPresetId };
+    const dirtyR = Math.max(brush.size, brush.eraserSize) * 1.5 + 28;
+    const prevSmoothed = strokeRef.current.getPreviewState().smoothed;
+    if (prevSmoothed) expandDirtyRect(prevSmoothed.x, prevSmoothed.y, dirtyR);
+    expandDirtyRect(lastPtrRef.current.x, lastPtrRef.current.y, dirtyR);
+    expandDirtyRect(endPt.x, endPt.y, dirtyR);
     const clipped = applyPanelClipIfEnabled(lctx);
     strokeRef.current.end(
       lctx,
@@ -1665,9 +2059,21 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
       activeSettings
     );
     if (clipped) lctx.restore();
-    compositeFreehandLayers();
+    const pendingRect = dirtyRectRef.current;
+    dirtyRectRef.current = null;
+    compositeFreehandLayers(
+      pendingRect
+        ? {
+            x: pendingRect.minX,
+            y: pendingRect.minY,
+            w: pendingRect.maxX - pendingRect.minX,
+            h: pendingRect.maxY - pendingRect.minY,
+          }
+        : undefined
+    );
     drawingRef.current = false;
     strokeStartRef.current = null;
+    scheduleBrushCursor();
   };
 
   // Double-click along a vector segment to insert a node
@@ -1720,6 +2126,8 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const clipped = applyPanelClipIfEnabled(lctx);
     renderVectorStrokesToCtx(lctx, vecs, false);
     if (clipped) lctx.restore();
+    nonEmptyLayersRef.current.add(activeMangaLayerId);
+    layerCanvasCacheRef.current.delete(activeMangaLayerId);
     compositeFreehandLayers();
     setPage((p) => ({ ...p, vectors: [] }));
     setSelectedVec(null);
@@ -1874,6 +2282,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     pushMangaSnapshot();
     const pA = polyPanel(split[0], selectedPanel.borderWidth, selectedPanel.screentone);
     const pB = polyPanel(split[1], selectedPanel.borderWidth, 'none');
+    if (selectedPanel.clipLocked) {
+      pA.clipLocked = true;
+      pB.clipLocked = true;
+    }
     if (selectedPanel.artwork) pA.artwork = selectedPanel.artwork;
     setPage((p) => ({
       ...p,
@@ -2135,6 +2547,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     const safe = draftFormat === 'b4_jp' || draftFormat === 'spread_b4' ? 38 : draftFormat === 'webtoon' ? 8 : 16;
 
     layerBuffersRef.current.clear();
+    nonEmptyLayersRef.current.clear();
+    layerCanvasCacheRef.current.clear();
+    dirtyRectRef.current = null;
+    committedVectorCacheRef.current = null;
     undoStackRef.current = [];
     redoStackRef.current = [];
     setUndoCount(0);
@@ -2279,6 +2695,38 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     }
   };
 
+  const exportSpreadSplitPng = async (side: 'left' | 'right') => {
+    setExportMenuOpen(false);
+    const { targetW, targetH, scaleFactor } = getContestExportDims();
+    const full = document.createElement('canvas');
+    full.width = targetW;
+    full.height = targetH;
+    await renderPanelsBaseToCanvas(full, scaleFactor);
+    const fctx = full.getContext('2d')!;
+    fctx.save();
+    fctx.scale(scaleFactor, scaleFactor);
+    if (page.showFreehand) {
+      if (freehandCanvasRef.current) fctx.drawImage(freehandCanvasRef.current, 0, 0, pageW, pageH);
+      if (page.vectors && page.vectors.length > 0) renderVectorStrokesToCtx(fctx, page.vectors, false);
+    }
+    fctx.restore();
+    renderBubblesToCanvas(full, scaleFactor);
+
+    const halfW = Math.round(targetW / 2);
+    const halfCanvas = document.createElement('canvas');
+    halfCanvas.width = halfW;
+    halfCanvas.height = targetH;
+    const hctx = halfCanvas.getContext('2d')!;
+    hctx.drawImage(full, side === 'left' ? 0 : halfW, 0, halfW, targetH, 0, 0, halfW, targetH);
+    await exportCanvasWithDpi(
+      halfCanvas,
+      'png',
+      exportDpi,
+      `kuroi_manga_${page.format}_${side === 'left' ? 'esq' : 'dir'}_${exportDpi}dpi.png`
+    );
+    notify(`Página ${side === 'left' ? 'Esquerda' : 'Direita'} da folha dupla exportada em .PNG!`);
+  };
+
   const addBubble = (type: MangaBubble['type']) => {
     pushMangaSnapshot();
     const nb: MangaBubble = {
@@ -2348,6 +2796,36 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     }
   };
 
+  const toggleDoublePageSpread = () => {
+    pushMangaSnapshot();
+    setPage((p) => {
+      if (!p.isSpread) {
+        const useA4 = p.format === 'a4_doujin' || p.format === 'spread_a4';
+        return {
+          ...p,
+          format: useA4 ? 'spread_a4' : 'spread_b4',
+          widthMm: useA4 ? 420 : 514,
+          heightMm: useA4 ? 297 : 364,
+          bleedMm: useA4 ? 5 : 20,
+          safeMm: useA4 ? 16 : 38,
+          isSpread: true,
+        };
+      } else {
+        const useA4 = p.format === 'spread_a4' || p.format === 'a4_doujin';
+        return {
+          ...p,
+          format: useA4 ? 'a4_doujin' : 'b4_jp',
+          widthMm: useA4 ? 210 : 257,
+          heightMm: useA4 ? 297 : 364,
+          bleedMm: useA4 ? 5 : 20,
+          safeMm: useA4 ? 16 : 38,
+          isSpread: false,
+        };
+      }
+    });
+    notify(!page.isSpread ? 'Página Dupla (Mihiraki) ativada!' : 'Retornou para Folha Simples.');
+  };
+
   const movePanelOrder = (id: string, dir: 'front' | 'back') => {
     pushMangaSnapshot();
     setPage((p) => {
@@ -2384,6 +2862,8 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     if (mangaLayers.length <= 1) return;
     pushMangaSnapshot();
     layerBuffersRef.current.delete(id);
+    nonEmptyLayersRef.current.delete(id);
+    layerCanvasCacheRef.current.delete(id);
     const next = mangaLayers.filter((l) => l.id !== id);
     setPage((p) => ({
       ...p,
@@ -2405,10 +2885,16 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
     bctx.globalCompositeOperation = topL.blendMode;
     bctx.drawImage(topBuf, 0, 0);
     bctx.restore();
+    if (nonEmptyLayersRef.current.has(topL.id)) {
+      nonEmptyLayersRef.current.add(botL.id);
+    }
+    nonEmptyLayersRef.current.delete(topL.id);
+    layerCanvasCacheRef.current.delete(topL.id);
+    layerCanvasCacheRef.current.delete(botL.id);
     layerBuffersRef.current.delete(topL.id);
     const next = mangaLayers.filter((l) => l.id !== topL.id);
     setPage((p) => ({ ...p, layers: next, activeLayerId: botL.id }));
-    setTimeout(compositeFreehandLayers, 0);
+    setTimeout(() => compositeFreehandLayers(), 0);
   };
 
   const inspectorContent = (
@@ -2468,36 +2954,106 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
             </div>
 
             {page.panels.length > 0 && (
-              <div className="space-y-1">
-                <span className="text-[10px] text-slate-400">
-                  Escolher quadro ativo ({page.panels.length} na folha):
-                </span>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] text-slate-400">
+                    Quadros ({page.panels.length}) ·{' '}
+                    <span className={page.panels.some((x) => x.clipLocked) ? 'text-[#38bdf8] font-semibold' : 'text-slate-400'}>
+                      {page.panels.some((x) => x.clipLocked)
+                        ? `${page.panels.filter((x) => x.clipLocked).length}/${page.panels.length} travado(s)`
+                        : 'Desenho livre'}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        pushMangaSnapshot();
+                        setPage((p) => ({
+                          ...p,
+                          panels: p.panels.map((x) => ({ ...x, clipLocked: true })),
+                        }));
+                        notify('Todos os quadros travados para desenho (nada vaza para fora)!');
+                      }}
+                      className="rounded border border-[#38bdf8]/40 bg-[#4f8ff7]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#7fb2ff] hover:bg-[#4f8ff7]/30"
+                      title="Bloquear todos os quadros para não rabiscar fora"
+                    >
+                      Bloquear Todos
+                    </button>
+                    <button
+                      onClick={() => {
+                        pushMangaSnapshot();
+                        setPage((p) => ({
+                          ...p,
+                          clipToPanel: false,
+                          panels: p.panels.map((x) => ({ ...x, clipLocked: false })),
+                        }));
+                        notify('Quadros liberados para desenho livre na folha.');
+                      }}
+                      className="rounded border border-white/15 bg-[#1e222d] px-1.5 py-0.5 text-[10px] text-slate-300 hover:text-white"
+                      title="Desbloquear todos os quadros"
+                    >
+                      Liberar
+                    </button>
+                  </div>
+                </div>
                 <div className="flex flex-wrap gap-1">
                   {page.panels.map((pn, idx) => {
                     const isSel = pn.id === selectedPanelId;
+                    const isLocked = Boolean(pn.clipLocked);
                     return (
-                      <button
+                      <div
                         key={pn.id}
-                        onClick={() => {
-                          setSelectedPanelId(pn.id);
-                          setTool('select');
-                        }}
-                        className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium ${
+                        className={`flex items-center overflow-hidden rounded-md border text-[11px] font-medium ${
                           isSel
                             ? 'border-[#38bdf8] bg-[#4f8ff7] text-white'
+                            : isLocked
+                            ? 'border-[#38bdf8]/60 bg-[#4f8ff7]/20 text-sky-100'
                             : 'border-white/10 bg-[#1e222d] text-slate-300 hover:border-white/25'
                         }`}
                       >
-                        <span>Q{idx + 1}</span>
-                        {pn.artwork?.src && (
-                          <span
-                            className={`h-1.5 w-1.5 rounded-full ${
-                              isSel ? 'bg-white' : 'bg-emerald-400'
-                            }`}
-                            title="Já possui arte"
-                          />
-                        )}
-                      </button>
+                        <button
+                          onClick={() => {
+                            setSelectedPanelId(pn.id);
+                            setTool('select');
+                          }}
+                          className="flex items-center gap-1 px-2 py-1"
+                        >
+                          <span>Q{idx + 1}</span>
+                          {pn.artwork?.src && (
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                isSel ? 'bg-white' : 'bg-emerald-400'
+                              }`}
+                              title="Já possui arte"
+                            />
+                          )}
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPage((p) => ({
+                              ...p,
+                              panels: p.panels.map((x) =>
+                                x.id === pn.id ? { ...x, clipLocked: !x.clipLocked } : x
+                              ),
+                            }));
+                          }}
+                          className={`border-l px-1.5 py-1 transition-colors ${
+                            isSel ? 'border-white/25' : 'border-white/10'
+                          } ${
+                            isLocked
+                              ? 'bg-sky-400/25 text-sky-200 hover:bg-sky-400/40'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                          title={
+                            isLocked
+                              ? `Desbloquear Q${idx + 1}`
+                              : `Bloquear Q${idx + 1} (não rabisca fora deste quadro)`
+                          }
+                        >
+                          {isLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3 opacity-60" />}
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -2524,6 +3080,33 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                     Excluir
                   </button>
                 </div>
+
+                <button
+                  onClick={() => {
+                    const nextLock = !selectedPanel.clipLocked;
+                    setPage((p) => ({
+                      ...p,
+                      panels: p.panels.map((x) =>
+                        x.id === selectedPanel.id ? { ...x, clipLocked: nextLock } : x
+                      ),
+                    }));
+                    notify(
+                      nextLock
+                        ? 'Quadro travado: nada é rabiscado fora dele!'
+                        : 'Quadro destravado.'
+                    );
+                  }}
+                  className={`flex w-full items-center justify-center gap-1.5 rounded-lg border py-1.5 text-xs font-medium transition-colors ${
+                    selectedPanel.clipLocked
+                      ? 'border-[#38bdf8] bg-[#4f8ff7]/25 text-white'
+                      : 'border-white/15 bg-[#252a38] text-slate-200 hover:border-[#38bdf8]/60'
+                  }`}
+                >
+                  {selectedPanel.clipLocked ? <Lock className="h-3.5 w-3.5 text-[#38bdf8]" /> : <Unlock className="h-3.5 w-3.5 text-slate-400" />}
+                  {selectedPanel.clipLocked
+                    ? 'Desenho Bloqueado Neste Quadro (Ativo)'
+                    : 'Bloquear Desenho Só Neste Quadro'}
+                </button>
 
                 <p className="text-[11px] text-slate-400 leading-snug">
                   Arraste os <strong className="text-[#38bdf8]">pontos azuis</strong> para mudar a forma ou dê <strong className="text-white">duplo clique na borda</strong> para adicionar novos vértices (L, triângulo, zigue-zague).
@@ -2911,19 +3494,67 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
               compact
             />
 
-            {/* Prender Arte no Quadro Toggle */}
-            <label className="flex items-center justify-between gap-2 rounded-lg border border-[#38bdf8]/35 bg-[#4f8ff7]/10 px-2.5 py-2 text-xs text-white cursor-pointer">
-              <div>
-                <div className="font-semibold text-[#7fb2ff]">Prender Arte no Quadro</div>
-                <div className="text-[10px] text-slate-300">Nada vaza para fora do quadro selecionado</div>
+            {/* Optional Panel Lock + Legacy Active Panel Clip */}
+            <div className="space-y-1.5 rounded-lg border border-[#38bdf8]/35 bg-[#4f8ff7]/10 p-2.5 text-xs text-white">
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <div>
+                  <div className="font-semibold text-[#7fb2ff]">Prender Arte no Quadro Ativo</div>
+                  <div className="text-[10px] text-slate-300">Opcional: ou trave quadros específicos abaixo</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(page.clipToPanel)}
+                  onChange={(e) => setPage((p) => ({ ...p, clipToPanel: e.target.checked }))}
+                  className="h-4 w-4 accent-[#38bdf8]"
+                />
+              </label>
+              <div className="flex items-center justify-between gap-1 border-t border-white/10 pt-1.5 text-[10px]">
+                <span className="text-slate-300">
+                  Trava individual: {page.panels.filter((x) => x.clipLocked).length}/{page.panels.length}
+                </span>
+                <div className="flex gap-1">
+                  {selectedPanel && (
+                    <button
+                      onClick={() =>
+                        setPage((p) => ({
+                          ...p,
+                          panels: p.panels.map((x) =>
+                            x.id === selectedPanel.id ? { ...x, clipLocked: !x.clipLocked } : x
+                          ),
+                        }))
+                      }
+                      className={`rounded border px-1.5 py-0.5 font-medium ${
+                        selectedPanel.clipLocked
+                          ? 'border-[#38bdf8] bg-[#4f8ff7] text-white'
+                          : 'border-white/15 bg-[#1e222d] text-slate-200'
+                      }`}
+                    >
+                      {selectedPanel.clipLocked ? 'Destravar Q' : 'Travar Q'}
+                    </button>
+                  )}
+                  <button
+                    onClick={() =>
+                      setPage((p) => ({ ...p, panels: p.panels.map((x) => ({ ...x, clipLocked: true })) }))
+                    }
+                    className="rounded border border-white/15 bg-[#1e222d] px-1.5 py-0.5 text-sky-200 hover:border-[#38bdf8]"
+                  >
+                    Todos
+                  </button>
+                  <button
+                    onClick={() =>
+                      setPage((p) => ({
+                        ...p,
+                        clipToPanel: false,
+                        panels: p.panels.map((x) => ({ ...x, clipLocked: false })),
+                      }))
+                    }
+                    className="rounded border border-white/15 bg-[#1e222d] px-1.5 py-0.5 text-slate-300 hover:text-white"
+                  >
+                    Livre
+                  </button>
+                </div>
               </div>
-              <input
-                type="checkbox"
-                checked={Boolean(page.clipToPanel)}
-                onChange={(e) => setPage((p) => ({ ...p, clipToPanel: e.target.checked }))}
-                className="h-4 w-4 accent-[#38bdf8]"
-              />
-            </label>
+            </div>
 
             {/* Full 13-Brush Palette */}
             <div className="space-y-1.5 border-t border-white/10 pt-2.5">
@@ -3057,9 +3688,12 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                   <option value="charcoal">Carvão Krita</option>
                   <option value="chalk">Pastel / Giz</option>
                   <option value="sumi">Pincel Sumi-e</option>
+                  <option value="fude">Pincel Fude</option>
                   <option value="marker">Marcador</option>
                   <option value="gpen">Nanquim G-Pen</option>
+                  <option value="marupen">Maru-Pen</option>
                   <option value="fineliner">Nanquim Ponta Fina</option>
+                  <option value="vfx">VFX Glow Cel</option>
                 </select>
               </div>
               <label className="flex items-center justify-between gap-2 text-[11px] text-sky-200 cursor-pointer">
@@ -3596,6 +4230,8 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                 pushMangaSnapshot();
                 const buf = getLayerCanvas(activeMangaLayerId);
                 buf.getContext('2d')?.clearRect(0, 0, pageW, pageH);
+                nonEmptyLayersRef.current.delete(activeMangaLayerId);
+                layerCanvasCacheRef.current.delete(activeMangaLayerId);
                 compositeFreehandLayers();
                 setPage((p) => ({ ...p, vectors: [] }));
                 notify(`Camada "${activeMangaLayer.name}" e vetores limpos.`);
@@ -3768,8 +4404,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                   </button>
                   <button
                     onClick={() => {
-                      pushMangaSnapshot();
+                      pushRasterLayerSnapshot(activeMangaLayerId);
                       getLayerCanvas(activeMangaLayerId).getContext('2d')!.clearRect(0, 0, pageW, pageH);
+                      nonEmptyLayersRef.current.delete(activeMangaLayerId);
+                      layerCanvasCacheRef.current.delete(activeMangaLayerId);
                       compositeFreehandLayers();
                     }}
                     className="flex-1 rounded-lg border border-white/15 bg-[#232734] py-1.5 text-xs text-white hover:bg-red-500/20"
@@ -3972,7 +4610,20 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
             </button>
 
             <div>
-              <label className="block text-xs text-slate-300 mb-1">Padrão de Folha Japonesa / Mangá</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs text-slate-300">Padrão de Folha Japonesa / Mangá</label>
+                <button
+                  onClick={toggleDoublePageSpread}
+                  className={`flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-semibold ${
+                    page.isSpread
+                      ? 'border-[#38bdf8] bg-[#4f8ff7] text-white'
+                      : 'border-white/15 bg-[#1e222d] text-sky-200 hover:border-[#38bdf8]'
+                  }`}
+                >
+                  <BookOpen className="h-3 w-3" />
+                  {page.isSpread ? 'Página Dupla: ON' : 'Ativar Página Dupla'}
+                </button>
+              </div>
               <select
                 value={page.format}
                 onChange={(e) => applyFormatPreset(e.target.value as MangaFormatId)}
@@ -4137,6 +4788,8 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                   ['jp_seinen', 'Seinen Cinema'],
                   ['jp_shojo', 'Shōjo Vertical'],
                   ['jp_mihiraki', 'Mihiraki (2 Págs)'],
+                  ['spread_dual_6q', 'Dupla 6 Quadros'],
+                  ['spread_action_wide', 'Dupla Splash Ação'],
                   ['jp_4koma', '4-Koma Japonês'],
                   ['full_bleed', '1 Quadro Folha Toda'],
                   ['2v', '2 Verticais'],
@@ -4148,7 +4801,23 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                     key={id}
                     onClick={() => {
                       pushMangaSnapshot();
-                      setPage((p) => ({ ...p, panels: makeTemplatePanels(id) }));
+                      const isDualTpl = id === 'jp_mihiraki' || id === 'spread_dual_6q' || id === 'spread_action_wide';
+                      setPage((p) => {
+                        if (isDualTpl && !p.isSpread) {
+                          const useA4 = p.format === 'a4_doujin' || p.format === 'spread_a4';
+                          return {
+                            ...p,
+                            format: useA4 ? 'spread_a4' : 'spread_b4',
+                            widthMm: useA4 ? 420 : 514,
+                            heightMm: useA4 ? 297 : 364,
+                            bleedMm: useA4 ? 5 : 20,
+                            safeMm: useA4 ? 16 : 38,
+                            isSpread: true,
+                            panels: makeTemplatePanels(id),
+                          };
+                        }
+                        return { ...p, panels: makeTemplatePanels(id) };
+                      });
                     }}
                     className="rounded-lg border border-white/10 bg-[#1e222d] py-1.5 px-2 text-[11px] text-slate-200 hover:border-[#4f8ff7]"
                   >
@@ -4294,7 +4963,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
             { id: 'select', label: 'Quadros (G)', icon: <MousePointer className="h-4 w-4" /> },
             { id: 'knife', label: 'Faca (K)', icon: <Scissors className="h-4 w-4 text-rose-300" /> },
             { id: 'gpen', label: 'G-Pen (B)', icon: <PenTool className="h-4 w-4" /> },
+            { id: 'marupen', label: 'Maru-Pen', icon: <PenTool className="h-4 w-4 text-sky-300" /> },
             { id: 'fineliner', label: 'Ponta Fina', icon: <Pencil className="h-4 w-4 text-emerald-300" /> },
+            { id: 'fude', label: 'Fude', icon: <Brush className="h-4 w-4 text-amber-300" /> },
+            { id: 'vfx', label: 'VFX Glow', icon: <Sparkles className="h-4 w-4 text-cyan-300" /> },
             { id: 'pencil_2b', label: 'Lápis', icon: <Pencil className="h-4 w-4" /> },
             { id: 'charcoal', label: 'Carvão', icon: <Brush className="h-4 w-4" /> },
             { id: 'smudge', label: 'Esfuminho', icon: <Droplet className="h-4 w-4 text-sky-300" /> },
@@ -4445,6 +5117,18 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
+            onClick={toggleDoublePageSpread}
+            className={`flex h-9 items-center gap-1 rounded-lg border px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+              page.isSpread
+                ? 'border-[#38bdf8] bg-[#4f8ff7] text-white'
+                : 'border-white/10 bg-[#222632] text-slate-200 hover:border-[#4f8ff7]'
+            }`}
+            title="Alternar entre Página Simples e Página Dupla (Mihiraki)"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Pág. Dupla</span>
+          </button>
+          <button
             onClick={() => {
               setDraftFormat(page.format);
               setDraftWidthMm(page.widthMm);
@@ -4522,6 +5206,24 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                   <span>.WebP Leve</span>
                   <span className="text-[10px] text-slate-400">Web</span>
                 </button>
+                {page.isSpread && (
+                  <div className="grid grid-cols-2 gap-1 pt-1 border-t border-white/10">
+                    <button
+                      onClick={() => exportSpreadSplitPng('left')}
+                      className="rounded-lg bg-[#252a38] px-2 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-[#2f3647]"
+                      title="Exportar metade esquerda como página separada"
+                    >
+                      .PNG Pág. Esq
+                    </button>
+                    <button
+                      onClick={() => exportSpreadSplitPng('right')}
+                      className="rounded-lg bg-[#252a38] px-2 py-1.5 text-[11px] font-medium text-sky-200 hover:bg-[#2f3647]"
+                      title="Exportar metade direita como página separada"
+                    >
+                      .PNG Pág. Dir
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -4656,6 +5358,16 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
             )}
 
             {/* Japanese Genkouyoushi Bleed, Safe Frame, Center Spine */}
+            {page.isSpread && (
+              <div
+                style={{ left: '50%', top: 0, bottom: 0, width: Math.max(2, 10 * pageVisualScale), transform: 'translateX(-50%)' }}
+                className="pointer-events-none absolute z-30 border-x border-dashed border-amber-500/75 bg-amber-400/12 flex flex-col items-center justify-between py-2"
+              >
+                <span className="rounded bg-amber-500/85 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-slate-950 shadow">
+                  DOBRA / LOMBADA
+                </span>
+              </div>
+            )}
             {page.showGuides && (
               <>
                 <div
@@ -4666,12 +5378,6 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
                   style={{ inset: page.safeMm * pxPerMm }}
                   className="pointer-events-none absolute z-30 border border-dashed border-sky-500/60"
                 />
-                {page.isSpread && (
-                  <div
-                    style={{ left: '50%', top: 0, bottom: 0, width: 12 * pageVisualScale, transform: 'translateX(-50%)' }}
-                    className="pointer-events-none absolute z-30 border-x border-dashed border-amber-500/70 bg-amber-400/10"
-                  />
-                )}
               </>
             )}
 
@@ -4947,6 +5653,10 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
               onPointerMove={handleFreehandMove}
               onPointerUp={handleFreehandUp}
               onPointerCancel={handleFreehandUp}
+              onPointerLeave={() => {
+                hoverPtRef.current = null;
+                scheduleBrushCursor();
+              }}
               onDoubleClick={handleFreehandDoubleClick}
               style={{
                 touchAction: 'none',
@@ -4963,6 +5673,24 @@ export const MangaStudio: React.FC<MangaStudioProps> = ({
               height={pageH}
               className="pointer-events-none absolute inset-0 z-[22] h-full w-full"
             />
+
+            {/* Live Blue Brush Cursor Ring Overlay (Zero-allocation SVG) */}
+            <svg
+              viewBox={`0 0 ${pageW} ${pageH}`}
+              className="pointer-events-none absolute inset-0 z-[23] h-full w-full"
+            >
+              <line
+                ref={cursorTetherRef}
+                stroke="rgba(56, 189, 248, 0.78)"
+                strokeLinecap="round"
+                style={{ display: 'none' }}
+              />
+              <circle
+                ref={cursorCircleRef}
+                fill="none"
+                style={{ display: 'none' }}
+              />
+            </svg>
 
             {/* Speech Bubbles & Free Text */}
             {page.showBubbles &&

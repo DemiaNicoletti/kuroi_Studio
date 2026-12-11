@@ -55,17 +55,30 @@ export const QuickStartModal: React.FC<QuickStartModalProps> = ({
       shortcuts: 'B Pincel · E Borracha · K Faca · S Retícula · G Selecionar Quadro · R Girar folha',
     },
     {
+      mode: 'prep3d',
+      title: '3. Tratamento 3D (Roupas & Textura)',
+      badge: 'Preparar .GLB',
+      icon: <Box className="h-5 w-5 text-emerald-300" />,
+      accent: 'border-emerald-400/35 hover:border-emerald-400',
+      steps: [
+        'Traga seu personagem, roupas, cenários e armas .GLB do Blender para cá.',
+        'Pinte texturas 3D com simetria, transfira pesos do corpo para roupas e ajuste pontos de âncora das armas.',
+        'Marque o que está pronto para enviar direto para o Estúdio 3D & Rig.',
+      ],
+      shortcuts: 'Simetria X · Pintura UV 3D · Copiar/Pintar Pesos · Âncora Início/Meio/Fim',
+    },
+    {
       mode: 'studio3d',
-      title: '3. Posar 3D & Blender (.GLB)',
+      title: '4. Posar 3D & Trocar Roupas',
       badge: 'Estilo Blender + IK',
       icon: <Box className="h-5 w-5 text-amber-300" />,
       accent: 'border-amber-400/35 hover:border-amber-400',
       steps: [
-        'Clique em + .GLB (ou arraste seu arquivo do Blender sem Draco) para carregar o personagem.',
+        'Escolha o personagem e troque camisas, calças, cabelo, olhos e armas com 1 clique no Guarda-Roupa.',
         'Clique direto no braço, perna ou cabeça: Puxar IK (G) dobra sem soltar a junta; Girar (R) roda o osso.',
-        'Grave com + Pose (I), avance na barra embaixo, mude a pose e aperte ▶ Animar ou Seq. 3D → 2D.',
+        'Grave com + Pose (I), avance na barra embaixo e aperte ▶ Animar ou envie para 2D / Mangá.',
       ],
-      shortcuts: 'G Puxar IK/Mover · R Girar · M Espelhar · I Gravar Pose · 1/3/7/0 Câmeras · F Enquadrar',
+      shortcuts: 'G Puxar IK · R Girar · M Espelhar · I Gravar Pose · 1/3/7/0 Câmeras · F Enquadrar',
     },
   ];
 
@@ -76,7 +89,7 @@ export const QuickStartModal: React.FC<QuickStartModalProps> = ({
       aria-modal="true"
       aria-label="Guia Rápido do Kuroi Studio"
     >
-      <div className="flex max-h-[92dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#161922] shadow-2xl">
+      <div className="flex max-h-[92dvh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#161922] shadow-2xl">
         <div className="flex items-center justify-between border-b border-white/10 px-4 py-3 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#4f8ff7]/20 text-[#38bdf8]">
@@ -101,7 +114,7 @@ export const QuickStartModal: React.FC<QuickStartModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4">
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
             {cards.map((c) => (
               <button
                 key={c.mode}

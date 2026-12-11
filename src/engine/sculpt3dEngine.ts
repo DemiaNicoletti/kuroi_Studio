@@ -1478,6 +1478,10 @@ export function setWeightHeatmapDisplay(
         colAttr.needsUpdate = true;
         delete obj.userData._savedWeightBaseColors;
       }
+      if (obj.userData._heatmapSavedMat) {
+        obj.material = obj.userData._heatmapSavedMat;
+        delete obj.userData._heatmapSavedMat;
+      }
       return;
     }
 
@@ -1486,10 +1490,15 @@ export function setWeightHeatmapDisplay(
       obj.userData._savedWeightBaseColors = new Float32Array(colAttr.array as Float32Array);
     }
 
-    const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    if (mat && 'vertexColors' in mat && !mat.vertexColors) {
-      mat.vertexColors = true;
-      mat.needsUpdate = true;
+    if (!obj.userData._heatmapSavedMat) {
+      obj.userData._heatmapSavedMat = obj.material;
+      obj.material = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.65,
+        metalness: 0.04,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+      });
     }
 
     for (let i = 0; i < pos.count; i++) {
@@ -1540,7 +1549,7 @@ function setVertexWeightForBone(
     }
   }
 
-  let othersSum = entries.reduce((acc, e) => acc + e.w, 0);
+  const othersSum = entries.reduce((acc, e) => acc + e.w, 0);
   const remaining = Math.max(0, 1 - newW);
   if (othersSum > 0.0001) {
     entries.forEach((e) => {
@@ -1569,6 +1578,7 @@ function setVertexWeightForBone(
 /**
  * Paints, subtracts, or smooths vertex skin weights on a SkinnedMesh for a selected bone,
  * automatically normalizing all 4 bone weights per vertex and optionally mirroring L↔R bones!
+ * Pass `explicitRestLocalCenter` (e.g. from raycast `hit.face.a`) to stay exact even when bones are bent.
  */
 export function applyWeightPaintBrushToSkinnedMesh(
   skinnedMesh: THREE.SkinnedMesh,
@@ -1577,7 +1587,8 @@ export function applyWeightPaintBrushToSkinnedMesh(
   radius: number,
   strength: number,
   paintMode: WeightPaintMode,
-  mirrorBoneIndex?: number
+  mirrorBoneIndex?: number,
+  explicitRestLocalCenter?: THREE.Vector3
 ): boolean {
   const geo = skinnedMesh.geometry;
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -1585,12 +1596,22 @@ export function applyWeightPaintBrushToSkinnedMesh(
   const skinWt = geo.getAttribute('skinWeight') as THREE.BufferAttribute | undefined;
   if (!posAttr || !skinIdx || !skinWt) return false;
 
-  skinnedMesh.updateMatrixWorld(true);
-  _invMat.copy(skinnedMesh.matrixWorld).invert();
-  _localPt.copy(worldHitPoint).applyMatrix4(_invMat);
+  if (explicitRestLocalCenter) {
+    _localPt.copy(explicitRestLocalCenter);
+  } else {
+    skinnedMesh.updateMatrixWorld(true);
+    _invMat.copy(skinnedMesh.matrixWorld).invert();
+    _localPt.copy(worldHitPoint).applyMatrix4(_invMat);
+  }
   _localMirror.set(-_localPt.x, _localPt.y, _localPt.z);
 
-  const radSq = radius * radius;
+  // Convert world-space brush radius into mesh local units
+  const ws = new THREE.Vector3();
+  skinnedMesh.getWorldScale(ws);
+  const avgScale = (Math.abs(ws.x) + Math.abs(ws.y) + Math.abs(ws.z)) / 3 || 1;
+  const localRadius = Math.max(0.002, radius / avgScale);
+
+  const radSq = localRadius * localRadius;
   let changed = false;
 
   const paintOnBone = (center: THREE.Vector3, targetBone: number) => {
@@ -1611,7 +1632,7 @@ export function applyWeightPaintBrushToSkinnedMesh(
       for (const idx of affected) {
         _vPos.fromBufferAttribute(posAttr, idx);
         const dist = _vPos.distanceTo(center);
-        const falloff = 0.5 * (1 + Math.cos((Math.PI * dist) / radius));
+        const falloff = 0.5 * (1 + Math.cos((Math.PI * dist) / localRadius));
         const cur = getVertexWeightForBone(skinIdx, skinWt, idx, targetBone);
         setVertexWeightForBone(skinIdx, skinWt, idx, targetBone, cur + (avgW - cur) * falloff * factor);
         changed = true;
@@ -1624,7 +1645,7 @@ export function applyWeightPaintBrushToSkinnedMesh(
     for (const idx of affected) {
       _vPos.fromBufferAttribute(posAttr, idx);
       const dist = _vPos.distanceTo(center);
-      const falloff = 0.5 * (1 + Math.cos((Math.PI * dist) / radius));
+      const falloff = 0.5 * (1 + Math.cos((Math.PI * dist) / localRadius));
       const cur = getVertexWeightForBone(skinIdx, skinWt, idx, targetBone);
       setVertexWeightForBone(skinIdx, skinWt, idx, targetBone, cur + step * falloff);
       changed = true;

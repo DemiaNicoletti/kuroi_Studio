@@ -8,6 +8,7 @@ import {
   HelpCircle,
   Layers,
   Pencil,
+  Wrench,
   Zap,
 } from 'lucide-react';
 import { StudioMode } from './types/studio';
@@ -342,6 +343,12 @@ export default function App() {
       icon: <BookOpen className="h-4 w-4" />,
     },
     {
+      id: 'prep3d',
+      label: 'Tratamento 3D',
+      shortLabel: 'Tratar 3D',
+      icon: <Wrench className="h-4 w-4" />,
+    },
+    {
       id: 'studio3d',
       label: 'Estúdio 3D & Rig',
       shortLabel: '3D IK/FK',
@@ -523,9 +530,11 @@ export default function App() {
           />
         </div>
 
-        <div className={mode === 'studio3d' ? 'h-full w-full block' : 'hidden'}>
+        <div className={mode === 'prep3d' || mode === 'studio3d' ? 'h-full w-full block' : 'hidden'}>
           <Studio3D
-            active={mode === 'studio3d'}
+            active={mode === 'prep3d' || mode === 'studio3d'}
+            workspacePhase={mode === 'prep3d' ? 'prep' : 'stage'}
+            onSwitchWorkspacePhase={(phase) => setMode(phase === 'prep' ? 'prep3d' : 'studio3d')}
             liteMode={liteMode}
             mangaPanels={mangaPanelsSummary}
             onCaptureTo2DLightbox={handleCapture3DToLightbox}

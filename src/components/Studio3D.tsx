@@ -14,6 +14,7 @@ import {
   ArrowLeftRight,
   Bone,
   Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   Clipboard,
@@ -22,8 +23,6 @@ import {
   Copy,
   Crosshair,
   Edit3,
-  Eye,
-  EyeOff,
   FileUp,
   Film,
   FlipHorizontal2,
@@ -37,6 +36,7 @@ import {
   Minimize2,
   Move,
   Music,
+  Paintbrush,
   Pause,
   Play,
   Plus,
@@ -52,12 +52,15 @@ import {
   Undo2,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
   type AnimPreset3DKind,
   type Articulated3DRig,
   type BoneId3D,
+  type MixamoMarkerKey,
+  type MixamoMarkerSet,
   type MorphTargetEntry,
   type PosePresetId,
   type Rig3DBodyStyle,
@@ -66,11 +69,16 @@ import {
   applyPosePreset3D,
   applyRig3DBodyStyle,
   bake3DKeyframesInBetweens,
+  bakeAndStripExistingSkeleton,
+  bindStaticModelToRig3D,
+  bindStaticModelWithMixamoMarkers,
   buildThreeAnimationClipFromGLBKeyframes,
   buildThreeAnimationClipFromKeyframes,
   clampBoneAnatomicalRotation,
   collectMorphTargets,
   createArticulated3DRig,
+  detectMirrorGLBBonePair,
+  estimateMixamoMarkersFromObject,
   generate3DAnimPreset,
   groundRig3DFeet,
   inspectGLBRigs,
@@ -80,15 +88,28 @@ import {
   setRig3DOutline,
   solveSingleRig3DIK,
   syncIKTargetsFromRig,
+  transferSkinWeightsFromCharacterRoot,
 } from '../engine/rig3dSolver';
 import {
   type GameTextureKind,
   type ModularSlotId,
+  type WeightPaintMode,
   applyGameStyleToObject,
+  applyWeightPaintBrushToSkinnedMesh,
+  createModularGarmentMesh,
+  createSculptPrimitiveMesh,
   exportObjectToGLB,
   exportObjectToGLTF,
   exportObjectToOBJ,
+  setWeightHeatmapDisplay,
 } from '../engine/sculpt3dEngine';
+import {
+  type UVBrushPattern,
+  downloadMeshTexturePNG,
+  ensurePaintableTexture,
+  findMirroredMeshHitUV,
+  paintTextureAtUV,
+} from '../engine/modeling3dEngine';
 import {
   type VFX2DGeometryMode,
   type VFX3DItem,
@@ -115,6 +136,7 @@ import type {
   Pose3DKeyframe,
 } from '../types/studio';
 import { FloatingRefBoard } from './FloatingRefBoard';
+import { Prep3DPanel } from './studio3d/Prep3DPanel';
 import { AssemblePanel } from './studio3d/AssemblePanel';
 import { PoseAndBonesPanel } from './studio3d/PoseAndBonesPanel';
 import { LookDevRefPanel } from './studio3d/LookDevRefPanel';
@@ -128,6 +150,7 @@ import {
   captureGLBBonesEuler,
   clampGLBBoneRelativeToRest,
   evaluateInterpolatedPose3D,
+  getGLBBoneRelativeEulerDeg,
   isCoreGLBBone,
   isGLBRootOrPelvisBone,
   mirrorActivePose3D,
@@ -140,13 +163,18 @@ import {
   solveUniversalGLBIK,
 } from './studio3d/poseHelpers';
 import type {
+  AnchorGripPreset,
+  AssetRole3D,
   CamViewId,
   GLBTransformMode,
   HandPresetId,
   ImportedAssetItem,
+  PrepSubTab,
   RefOverlay3DState,
   RigAttachmentItem,
   ViewerMode,
+  WeaponAnchorConfig,
+  WorkspacePhase3D,
 } from './studio3d/types';
 
 export interface Studio3DHandle {
@@ -160,6 +188,8 @@ export interface Studio3DHandle {
 
 interface Studio3DProps {
   active: boolean;
+  workspacePhase?: WorkspacePhase3D;
+  onSwitchWorkspacePhase?: (phase: WorkspacePhase3D) => void;
   liteMode?: boolean;
   mangaPanels?: { id: string; index: number; hasArt: boolean }[];
   onCaptureTo2DLightbox: (dataUrl: string) => void;
@@ -202,19 +232,134 @@ interface CopiedPoseSnapshot {
 
 function guessModularSlotFromFilename(filename: string): ModularSlotId {
   const n = filename.toLowerCase();
-  if (/(corpo|body|base|mannequin|skin)/.test(n)) return 'corpo';
-  if (/(camisa|armadura|peito|torso|blusa|jaqueta|tunic|armor|shirt|chest)/.test(n)) return 'torso';
-  if (/(calca|perna|saia|short|legs|pants|skirt)/.test(n)) return 'pernas';
-  if (/(bota|sapato|tenis|pe_|feet|boot|shoe)/.test(n)) return 'botas';
-  if (/(luva|manopla|glove|bracer)/.test(n)) return 'luvas';
+  if (/(coat|trench|jacket|casaco|jaqueta|blazer|hoodie|vest|robe|dress|vestido|camisa|armadura|peito|torso|blusa|tunic|armor|shirt|chest)/.test(n)) return 'torso';
+  if (/(calca|calça|perna|saia|short|legs|pants|trouser|skirt|jeans)/.test(n)) return 'pernas';
+  if (/(bota|sapato|tenis|feet|boot|shoe|sneaker)/.test(n)) return 'botas';
+  if (/(luva|manopla|glove|bracer|gauntlet)/.test(n)) return 'luvas';
   if (/(capa|manto|cape|cloak|wing|asa)/.test(n)) return 'capa';
   if (/(franja|bangs)/.test(n)) return 'franja';
-  if (/(cabelo_tras|back_hair|rabo)/.test(n)) return 'cabelo_tras';
+  if (/(cabelo_tras|back_hair|rabo|ponytail)/.test(n)) return 'cabelo_tras';
   if (/(cabelo|hair)/.test(n)) return 'cabelo_topo';
-  if (/(cabeca|capacete|elmo|chapeu|head|helmet|hat|mask)/.test(n)) return 'cabeca';
-  if (/(espada|arma|cajado|escudo|arco|sword|weapon|staff|shield|bow)/.test(n)) return 'arma';
+  if (/(olho|eye|iris)/.test(n)) return 'olhos';
+  if (/(cabeca|cabeça|capacete|elmo|chapeu|chapéu|helmet|hat|mask|crown|coroa)/.test(n)) return 'cabeca';
+  if (/(espada|arma|cajado|escudo|arco|machado|lança|lanca|pistola|katana|blade|sword|weapon|staff|shield|bow|axe|spear|gun|rifle|dagger)/.test(n)) return 'arma';
   if (/(vfx|efeito|magia|aura|slash|fx)/.test(n)) return 'vfx';
+  if (/(base_mesh|basemesh|personagem|character|avatar|human|female|male|girl|boy|man|woman|hero|mannequin|corpo|body|skin)/.test(n)) return 'corpo';
   return 'torso';
+}
+
+function guessAssetRole(
+  filename: string,
+  bonesCount: number,
+  slot: ModularSlotId
+): AssetRole3D {
+  const n = filename.toLowerCase();
+  if (/(cenario|cenário|scenario|stage|ambiente|quarto|sala|floresta|cidade|rua|casa|predio|mapa|map|terreno|ground|room|world|env|bg|background)/.test(n)) {
+    return 'scenario';
+  }
+  if (slot === 'arma') return 'weapon';
+  if (
+    slot !== 'corpo' &&
+    /(coat|trench|jacket|casaco|jaqueta|shirt|camisa|pants|calca|calça|skirt|saia|dress|vestido|boot|bota|shoe|sapato|glove|luva|hat|chapeu|chapéu|helmet|elmo|hair|cabelo|cape|capa|armor|armadura|olho|eye|robe|vest)/.test(n)
+  ) {
+    return 'garment';
+  }
+  if (bonesCount > 0 || slot === 'corpo') return 'character';
+  return 'garment';
+}
+
+function createDefaultAnchorConfig(slot: ModularSlotId, role: AssetRole3D): WeaponAnchorConfig {
+  const targetBone =
+    role === 'weapon'
+      ? 'handR'
+      : slot === 'cabeca' || slot === 'cabelo_topo' || slot === 'franja' || slot === 'cabelo_tras' || slot === 'olhos'
+      ? 'head'
+      : slot === 'costas' || slot === 'capa'
+      ? 'chest'
+      : 'handR';
+  return {
+    targetBone,
+    preset: role === 'weapon' ? 'start' : 'center',
+    flip180: false,
+    offset: [0, 0, 0],
+    rotDeg: [0, 0, 0],
+  };
+}
+
+function computeRawBoundsInfo(model: THREE.Object3D): {
+  longestAxis: 'x' | 'y' | 'z';
+  rawBounds: { min: [number, number, number]; max: [number, number, number]; center: [number, number, number] };
+} {
+  model.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const size = box.getSize(new THREE.Vector3());
+  const ctr = box.getCenter(new THREE.Vector3());
+  const longestAxis: 'x' | 'y' | 'z' =
+    size.y >= size.x && size.y >= size.z ? 'y' : size.z >= size.x ? 'z' : 'x';
+  return {
+    longestAxis,
+    rawBounds: {
+      min: [box.min.x, box.min.y, box.min.z],
+      max: [box.max.x, box.max.y, box.max.z],
+      center: [ctr.x, ctr.y, ctr.z],
+    },
+  };
+}
+
+function applyAnchorTransformToAsset(asset: ImportedAssetItem) {
+  if (!asset.anchorWrapper || !asset.rawBounds) return;
+  const { min, max, center } = asset.rawBounds;
+  const axis = asset.longestAxis || 'y';
+  const cfg = asset.anchorConfig;
+  const sc = asset.baseScale * asset.scaleMult;
+
+  const gripRaw = new THREE.Vector3(center[0], center[1], center[2]);
+  const axisIdx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  const len = max[axisIdx] - min[axisIdx];
+  if (cfg.preset === 'start') {
+    gripRaw.setComponent(axisIdx, min[axisIdx] + len * 0.08);
+  } else if (cfg.preset === 'end') {
+    gripRaw.setComponent(axisIdx, max[axisIdx] - len * 0.08);
+  }
+
+  const rx = THREE.MathUtils.degToRad(cfg.rotDeg[0]);
+  const ry = THREE.MathUtils.degToRad(cfg.rotDeg[1] + (cfg.flip180 && axis === 'y' ? 0 : cfg.flip180 ? 180 : 0));
+  const rz = THREE.MathUtils.degToRad(cfg.rotDeg[2] + (cfg.flip180 && axis === 'y' ? 180 : 0));
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'XYZ'));
+
+  asset.object.scale.setScalar(sc);
+  asset.object.quaternion.copy(q);
+  const rotatedGrip = gripRaw.clone().multiplyScalar(sc).applyQuaternion(q);
+  asset.object.position
+    .copy(rotatedGrip)
+    .negate()
+    .add(new THREE.Vector3(cfg.offset[0], cfg.offset[1], cfg.offset[2]));
+  asset.anchorWrapper.updateMatrixWorld(true);
+}
+
+function resolveCharacterBoneForAlias(
+  charGlb: ImportedAssetItem | null,
+  rig: Articulated3DRig,
+  boneKey: string
+): THREE.Object3D {
+  if (charGlb && charGlb.bones.length > 0) {
+    const exact = charGlb.bones.find((b) => b.name === boneKey)?.bone;
+    if (exact) return exact;
+    const patterns: Record<string, RegExp> = {
+      handR: /(right.*hand|hand.*r\b|hand_r|r_hand|mao_?d|mão_?d)/i,
+      handL: /(left.*hand|hand.*l\b|hand_l|l_hand|mao_?e|mão_?e)/i,
+      head: /(head|cabeca|cabeça)/i,
+      chest: /(chest|spine2|upper.*chest|torso|peito)/i,
+      spine: /(spine1|spine|coluna)/i,
+    };
+    const rx = patterns[boneKey];
+    if (rx) {
+      const matched = charGlb.bones.find((b) => rx.test(b.name))?.bone;
+      if (matched) return matched;
+    }
+    return charGlb.bones[0].bone;
+  }
+  return rig.joints[boneKey]?.pivot || rig.joints.handR?.pivot || rig.root;
 }
 
 function arrayBufferToBase64(buf: ArrayBuffer): string {
@@ -236,6 +381,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 
 export const Studio3D: React.FC<Studio3DProps> = ({
   active,
+  workspacePhase = 'stage',
+  onSwitchWorkspacePhase,
   liteMode = false,
   mangaPanels = [],
   onCaptureTo2DLightbox,
@@ -247,6 +394,8 @@ export const Studio3D: React.FC<Studio3DProps> = ({
 }) => {
   const liteModeRef = useRef(liteMode);
   liteModeRef.current = liteMode;
+  const workspacePhaseRef = useRef<WorkspacePhase3D>(workspacePhase);
+  workspacePhaseRef.current = workspacePhase;
   const mountRef = useRef<HTMLDivElement | null>(null);
   const glbInputRef = useRef<HTMLInputElement | null>(null);
   const glbBoneInputRef = useRef<HTMLInputElement | null>(null);
@@ -266,6 +415,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
   const [showGizmos, setShowGizmos] = useState(true);
   const [showMannequinMesh, setShowMannequinMesh] = useState(true);
   const [showGlbSkeleton, setShowGlbSkeleton] = useState(true);
+  const [showAxisHud, setShowAxisHud] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
+  const [showRigPins, setShowRigPins] = useState(true);
 
   // Universal GLB Rig & Character Control state
   const [importedAssets, setImportedAssets] = useState<ImportedAssetItem[]>([]);
@@ -391,6 +544,35 @@ export const Studio3D: React.FC<Studio3DProps> = ({
   });
   const [jointTick, setJointTick] = useState(0);
 
+  // Tratamento 3D (Prep) & Pintura / Pesos / Âncoras / Rig Manual
+  const [prepSubTab, setPrepSubTab] = useState<PrepSubTab>('library');
+  const [showGuideCharInPrep, setShowGuideCharInPrep] = useState(true);
+  const [useMannequinFallbackInPrep, setUseMannequinFallbackInPrep] = useState(false);
+  const [rigMarkersActive, setRigMarkersActive] = useState(false);
+  const [rigMarkers, setRigMarkers] = useState<MixamoMarkerSet | null>(null);
+  const [selectedRigMarkerKey, setSelectedRigMarkerKey] = useState<MixamoMarkerKey | null>('chin');
+  const [rigMarkerSymmetry, setRigMarkerSymmetry] = useState(true);
+  const [uvPaintActive, setUvPaintActive] = useState(false);
+  const [uvPaintColor, setUvPaintColor] = useState('#3b82f6');
+  const [uvPaintRadius, setUvPaintRadius] = useState(24);
+  const [uvPaintOpacity, setUvPaintOpacity] = useState(0.92);
+  const [uvPaintPattern, setUvPaintPattern] = useState<UVBrushPattern>('solid');
+  const [uvPaintSymmetry, setUvPaintSymmetry] = useState(true);
+  const [uvPaintUndoCount, setUvPaintUndoCount] = useState(0);
+  const uvPaintUndoRef = useRef<
+    { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; data: ImageData }[][]
+  >([]);
+
+  const [weightPaintActive, setWeightPaintActive] = useState(false);
+  const [weightPaintMode, setWeightPaintMode] = useState<WeightPaintMode>('add');
+  const [weightPaintRadius, setWeightPaintRadius] = useState(0.16);
+  const [weightPaintStrength, setWeightPaintStrength] = useState(0.65);
+  const [weightPaintSymmetry, setWeightPaintSymmetry] = useState(true);
+  const [selectedWeightBoneIdx, setSelectedWeightBoneIdx] = useState(0);
+  const [weightTestBendDeg, setWeightTestBendDeg] = useState(0);
+  const [previewMountedAnchor, setPreviewMountedAnchor] = useState(false);
+  const weightBendPrevRef = useRef<{ bone: THREE.Bone; quat: THREE.Quaternion } | null>(null);
+
   const threeRef = useRef<{
     scene: THREE.Scene;
     camera: THREE.PerspectiveCamera;
@@ -406,6 +588,12 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     glbIkHandle: THREE.Mesh;
     glbBoneHandlesGroup: THREE.Group;
     glbBoneHandles: { name: string; bone: THREE.Bone; mesh: THREE.Mesh }[];
+    rigPinHandlesGroup: THREE.Group;
+    rigPinHandles: { id: BoneId3D; pivot: THREE.Object3D; mesh: THREE.Mesh }[];
+    rigMarkersGroup: THREE.Group;
+    rigMarkerMeshes: Partial<Record<MixamoMarkerKey, THREE.Mesh>>;
+    rigMarkerLines: THREE.LineSegments | null;
+    anchorGizmoMesh: THREE.Mesh;
     importedGroup: THREE.Group;
     vfxGroup: THREE.Group;
     assemblyRefScale: number | null;
@@ -422,6 +610,38 @@ export const Studio3D: React.FC<Studio3DProps> = ({
 
   const modeRef = useRef(mode);
   modeRef.current = mode;
+  const prepSubTabRef = useRef(prepSubTab);
+  prepSubTabRef.current = prepSubTab;
+  const rigMarkersActiveRef = useRef(rigMarkersActive);
+  rigMarkersActiveRef.current = rigMarkersActive;
+  const rigMarkersRef = useRef(rigMarkers);
+  rigMarkersRef.current = rigMarkers;
+  const rigMarkerSymmetryRef = useRef(rigMarkerSymmetry);
+  rigMarkerSymmetryRef.current = rigMarkerSymmetry;
+  const uvPaintActiveRef = useRef(uvPaintActive);
+  uvPaintActiveRef.current = uvPaintActive;
+  const uvPaintColorRef = useRef(uvPaintColor);
+  uvPaintColorRef.current = uvPaintColor;
+  const uvPaintRadiusRef = useRef(uvPaintRadius);
+  uvPaintRadiusRef.current = uvPaintRadius;
+  const uvPaintOpacityRef = useRef(uvPaintOpacity);
+  uvPaintOpacityRef.current = uvPaintOpacity;
+  const uvPaintPatternRef = useRef(uvPaintPattern);
+  uvPaintPatternRef.current = uvPaintPattern;
+  const uvPaintSymmetryRef = useRef(uvPaintSymmetry);
+  uvPaintSymmetryRef.current = uvPaintSymmetry;
+  const weightPaintActiveRef = useRef(weightPaintActive);
+  weightPaintActiveRef.current = weightPaintActive;
+  const weightPaintModeRef = useRef(weightPaintMode);
+  weightPaintModeRef.current = weightPaintMode;
+  const weightPaintRadiusRef = useRef(weightPaintRadius);
+  weightPaintRadiusRef.current = weightPaintRadius;
+  const weightPaintStrengthRef = useRef(weightPaintStrength);
+  weightPaintStrengthRef.current = weightPaintStrength;
+  const weightPaintSymmetryRef = useRef(weightPaintSymmetry);
+  weightPaintSymmetryRef.current = weightPaintSymmetry;
+  const selectedWeightBoneIdxRef = useRef(selectedWeightBoneIdx);
+  selectedWeightBoneIdxRef.current = selectedWeightBoneIdx;
   const rigControlRef = useRef(rigControlMode);
   rigControlRef.current = rigControlMode;
   const glbPlayingRef = useRef(glbPlaying);
@@ -440,6 +660,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
   showGlbSkeletonRef.current = showGlbSkeleton;
   const showAllGlbBonesRef = useRef(showAllGlbBones);
   showAllGlbBonesRef.current = showAllGlbBones;
+  const showRigPinsRef = useRef(showRigPins);
+  showRigPinsRef.current = showRigPins;
+  const selectedJointIdRef = useRef(selectedJointId);
+  selectedJointIdRef.current = selectedJointId;
   const vfxItemsRef = useRef(vfxItems);
   vfxItemsRef.current = vfxItems;
   const anatomicalLimitsRef = useRef(anatomicalLimits);
@@ -449,10 +673,27 @@ export const Studio3D: React.FC<Studio3DProps> = ({
   const autoTurntableRef = useRef(autoTurntable);
   autoTurntableRef.current = autoTurntable;
 
-  const activeGlbAsset =
-    importedAssets.find((a) => a.id === selectedAssetId && a.visible && a.bones.length > 0) ||
-    importedAssets.find((a) => a.visible && a.bones.length > 0) ||
+  const activeTargetChar =
+    importedAssets.find((a) => a.id === selectedAssetId && a.role === 'character') ||
+    importedAssets.find((a) => a.sentToStage && a.role === 'character' && a.bones.length > 0) ||
+    importedAssets.find((a) => a.role === 'character' && a.bones.length > 0) ||
+    importedAssets.find((a) => a.role === 'character') ||
     null;
+
+  const activeWeightCharGlb =
+    importedAssets.find((a) => a.id === selectedAssetId && a.role === 'character' && a.bones.length > 0) ||
+    importedAssets.find((a) => a.sentToStage && a.role === 'character' && a.visible && a.bones.length > 0) ||
+    importedAssets.find((a) => a.role === 'character' && a.bones.length > 0) ||
+    null;
+
+  const activeGlbAsset =
+    workspacePhase === 'stage'
+      ? importedAssets.find((a) => a.id === selectedAssetId && a.sentToStage && a.visible && a.bones.length > 0) ||
+        importedAssets.find((a) => a.sentToStage && a.visible && a.bones.length > 0) ||
+        null
+      : importedAssets.find((a) => a.id === selectedAssetId && a.visible && a.bones.length > 0) ||
+        activeWeightCharGlb ||
+        null;
 
   // Rebuild clickable 3D spheres for active GLB bones (decluttered for dense 200+ bone rigs)
   const rebuildGlbBoneHandles = useCallback(
@@ -504,6 +745,66 @@ export const Studio3D: React.FC<Studio3DProps> = ({
   useEffect(() => {
     rebuildGlbBoneHandles(activeGlbAsset, selectedGlbBoneName, showAllGlbBones);
   }, [activeGlbAsset, selectedGlbBoneName, showAllGlbBones, rebuildGlbBoneHandles]);
+
+  const rebuildRigPinHandles = useCallback((rig: Articulated3DRig, selJoint: BoneId3D) => {
+    const st = threeRef.current;
+    if (!st) return;
+    while (st.rigPinHandlesGroup.children.length > 0) {
+      const m = st.rigPinHandlesGroup.children[0] as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+      else if (m.material) m.material.dispose();
+      st.rigPinHandlesGroup.remove(m);
+    }
+    st.rigPinHandles = [];
+
+    rig.root.updateMatrixWorld(true);
+    const geo = new THREE.SphereGeometry(0.032, 12, 10);
+    const wp = new THREE.Vector3();
+
+    rig.jointList.forEach((j) => {
+      const isSel = j.id === selJoint;
+      const isLimb =
+        j.id.includes('arm') || j.id.includes('hand') || j.id.includes('leg') || j.id.includes('foot');
+      const baseColor = isSel ? 0xfacc15 : j.id === 'head' || j.id === 'neck' ? 0xc084fc : isLimb ? 0x38bdf8 : 0x34d399;
+      const mat = new THREE.MeshBasicMaterial({
+        color: baseColor,
+        transparent: true,
+        opacity: isSel ? 0.96 : 0.72,
+        depthTest: false,
+      });
+      const sp = new THREE.Mesh(geo.clone(), mat);
+      j.pivot.getWorldPosition(wp);
+      sp.position.copy(wp);
+      sp.renderOrder = isSel ? 972 : 956;
+      sp.scale.setScalar(isSel ? 1.4 : 1.0);
+      sp.userData.rigJointId = j.id;
+      sp.userData.isRigGizmo = true;
+      st.rigPinHandlesGroup.add(sp);
+      st.rigPinHandles.push({ id: j.id, pivot: j.pivot, mesh: sp });
+    });
+    geo.dispose();
+  }, []);
+
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!st) return;
+    if (st.rigPinHandles.length === 0) {
+      rebuildRigPinHandles(st.rig, selectedJointId);
+      return;
+    }
+    st.rigPinHandles.forEach((h) => {
+      const isSel = h.id === selectedJointId;
+      const isLimb =
+        h.id.includes('arm') || h.id.includes('hand') || h.id.includes('leg') || h.id.includes('foot');
+      const baseColor = isSel ? 0xfacc15 : h.id === 'head' || h.id === 'neck' ? 0xc084fc : isLimb ? 0x38bdf8 : 0x34d399;
+      const mat = h.mesh.material as THREE.MeshBasicMaterial;
+      mat.color.setHex(baseColor);
+      mat.opacity = isSel ? 0.96 : 0.72;
+      h.mesh.renderOrder = isSel ? 972 : 956;
+      h.mesh.scale.setScalar(isSel ? 1.4 : 1.0);
+    });
+  }, [selectedJointId, rigArchetype, rebuildRigPinHandles]);
 
   // Initialize Three.js Scene once
   useEffect(() => {
@@ -651,6 +952,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     glbBoneHandlesGroup.name = 'GLBBoneHandlesGroup';
     scene.add(glbBoneHandlesGroup);
 
+    const rigPinHandlesGroup = new THREE.Group();
+    rigPinHandlesGroup.name = 'RigPinHandlesGroup';
+    scene.add(rigPinHandlesGroup);
+
     const importedGroup = new THREE.Group();
     importedGroup.name = 'ImportedAssetsGroup';
     scene.add(importedGroup);
@@ -683,6 +988,65 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     ghostGroup.name = 'GhostPose3DGroup';
     scene.add(ghostGroup);
 
+    const anchorGizmoMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.036, 16, 12),
+      new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.92,
+        depthTest: false,
+      })
+    );
+    anchorGizmoMesh.visible = false;
+    anchorGizmoMesh.renderOrder = 990;
+    anchorGizmoMesh.userData.isRigGizmo = true;
+    scene.add(anchorGizmoMesh);
+
+    const rigMarkersGroup = new THREE.Group();
+    rigMarkersGroup.name = 'ManualRigMarkersGroup';
+    rigMarkersGroup.visible = false;
+    scene.add(rigMarkersGroup);
+
+    const MARKER_COLORS: Record<MixamoMarkerKey, number> = {
+      chin: 0xfacc15,
+      groin: 0x22d3ee,
+      shoulderL: 0xfb923c,
+      elbowL: 0x4ade80,
+      wristL: 0xf472b6,
+      shoulderR: 0xfb923c,
+      elbowR: 0x4ade80,
+      wristR: 0xf472b6,
+      kneeL: 0xa78bfa,
+      ankleL: 0x38bdf8,
+      kneeR: 0xa78bfa,
+      ankleR: 0x38bdf8,
+    };
+    const rigMarkerMeshes: Partial<Record<MixamoMarkerKey, THREE.Mesh>> = {};
+    const mGeo = new THREE.SphereGeometry(0.034, 14, 10);
+    (Object.keys(MARKER_COLORS) as MixamoMarkerKey[]).forEach((mk) => {
+      const mesh = new THREE.Mesh(
+        mGeo,
+        new THREE.MeshBasicMaterial({
+          color: MARKER_COLORS[mk],
+          transparent: true,
+          opacity: 0.92,
+          depthTest: false,
+        })
+      );
+      mesh.renderOrder = 995;
+      mesh.userData.rigMarkerKey = mk;
+      mesh.userData.isRigGizmo = true;
+      rigMarkersGroup.add(mesh);
+      rigMarkerMeshes[mk] = mesh;
+    });
+    const rigMarkerLines = new THREE.LineSegments(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85, depthTest: false })
+    );
+    rigMarkerLines.renderOrder = 992;
+    rigMarkerLines.userData.isRigGizmo = true;
+    rigMarkersGroup.add(rigMarkerLines);
+
     threeRef.current = {
       scene,
       camera,
@@ -698,6 +1062,12 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       glbIkHandle,
       glbBoneHandlesGroup,
       glbBoneHandles: [],
+      rigPinHandlesGroup,
+      rigPinHandles: [],
+      rigMarkersGroup,
+      rigMarkerMeshes,
+      rigMarkerLines,
+      anchorGizmoMesh,
       importedGroup,
       vfxGroup,
       assemblyRefScale: null,
@@ -711,13 +1081,14 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       rimLight,
       envTexture,
     };
+    rebuildRigPinHandles(rig, selectedJointIdRef.current);
 
     transform.addEventListener('dragging-changed', (ev: any) => {
       orbit.enabled = !ev.value;
       const stCur = threeRef.current;
       if (!stCur) return;
       if (ev.value) {
-        if (modeRef.current === 'rig') {
+        if (workspacePhaseRef.current === 'stage' && modeRef.current === 'rig') {
           if (glbPlayingRef.current) {
             glbPlayingRef.current = false;
             setGlbPlaying(false);
@@ -729,8 +1100,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
           });
           const hp = r.joints.hips?.pivot.position || new THREE.Vector3();
           const curGlb =
-            importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current && a.visible && a.bones.length > 0) ||
-            importedAssetsRef.current.find((a) => a.visible && a.bones.length > 0) ||
+            importedAssetsRef.current.find(
+              (a) => a.id === selectedAssetIdRef.current && a.sentToStage && a.visible && a.bones.length > 0
+            ) ||
+            importedAssetsRef.current.find((a) => a.sentToStage && a.visible && a.bones.length > 0) ||
             null;
           const { glbBones, glbPositions } = captureGLBBonesEuler(curGlb);
           push3DUndoRef.current({
@@ -747,7 +1120,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
             glbBones,
             glbPositions,
           });
-        } else if ((modeRef.current === 'assemble' || modeRef.current === 'vfx') && transform.object) {
+        } else if (
+          (workspacePhaseRef.current === 'prep' || modeRef.current === 'assemble' || modeRef.current === 'vfx') &&
+          transform.object
+        ) {
           const obj = transform.object;
           push3DUndoRef.current({
             kind: 'scene_xform',
@@ -757,19 +1133,30 @@ export const Studio3D: React.FC<Studio3DProps> = ({
             scale: [obj.scale.x, obj.scale.y, obj.scale.z],
           });
         }
-      } else if (
-        modeRef.current === 'rig' &&
-        glbTransformModeRef.current === 'ik' &&
-        transform.object === stCur.glbIkHandle
-      ) {
-        const curGlb =
-          importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current && a.visible && a.bones.length > 0) ||
-          importedAssetsRef.current.find((a) => a.visible && a.bones.length > 0) ||
-          null;
-        if (curGlb) {
-          const ch = resolveGLBIKChain(curGlb, selectedGlbBoneNameRef.current);
-          if (ch) {
-            ch.endEffector.getWorldPosition(stCur.glbIkHandle.position);
+        if (
+          workspacePhaseRef.current === 'prep' &&
+          rigMarkersActiveRef.current &&
+          transform.object?.userData?.rigMarkerKey
+        ) {
+          // Marker drag finished — commit live marker coordinates into React state
+          if (rigMarkersRef.current) setRigMarkers({ ...rigMarkersRef.current });
+        } else if (
+          workspacePhaseRef.current === 'stage' &&
+          modeRef.current === 'rig' &&
+          glbTransformModeRef.current === 'ik' &&
+          transform.object === stCur.glbIkHandle
+        ) {
+          const curGlb =
+            importedAssetsRef.current.find(
+              (a) => a.id === selectedAssetIdRef.current && a.sentToStage && a.visible && a.bones.length > 0
+            ) ||
+            importedAssetsRef.current.find((a) => a.sentToStage && a.visible && a.bones.length > 0) ||
+            null;
+          if (curGlb) {
+            const ch = resolveGLBIKChain(curGlb, selectedGlbBoneNameRef.current);
+            if (ch) {
+              ch.endEffector.getWorldPosition(stCur.glbIkHandle.position);
+            }
           }
         }
       }
@@ -778,11 +1165,59 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     transform.addEventListener('change', () => {
       if (!(transform as any).dragging) return;
       const stCur = threeRef.current;
-      if (!stCur || modeRef.current !== 'rig') return;
+      if (!stCur) return;
+
+      if (
+        workspacePhaseRef.current === 'prep' &&
+        rigMarkersActiveRef.current &&
+        transform.object?.userData?.rigMarkerKey &&
+        rigMarkersRef.current
+      ) {
+        const mk = transform.object.userData.rigMarkerKey as MixamoMarkerKey;
+        const pos = transform.object.position;
+        const nextMarkers: MixamoMarkerSet = {
+          ...rigMarkersRef.current,
+          [mk]: [pos.x, pos.y, pos.z],
+        };
+        if (rigMarkerSymmetryRef.current && (mk.endsWith('L') || mk.endsWith('R'))) {
+          const oppKey = (mk.endsWith('L') ? `${mk.slice(0, -1)}R` : `${mk.slice(0, -1)}L`) as MixamoMarkerKey;
+          const cx = (nextMarkers.chin[0] + nextMarkers.groin[0]) * 0.5;
+          const mirrorPos: [number, number, number] = [2 * cx - pos.x, pos.y, pos.z];
+          nextMarkers[oppKey] = mirrorPos;
+          const oppMesh = stCur.rigMarkerMeshes[oppKey];
+          if (oppMesh) oppMesh.position.set(...mirrorPos);
+        }
+        rigMarkersRef.current = nextMarkers;
+        if (stCur.rigMarkerLines) {
+          const pairs: [MixamoMarkerKey, MixamoMarkerKey][] = [
+            ['chin', 'groin'],
+            ['chin', 'shoulderL'],
+            ['shoulderL', 'elbowL'],
+            ['elbowL', 'wristL'],
+            ['chin', 'shoulderR'],
+            ['shoulderR', 'elbowR'],
+            ['elbowR', 'wristR'],
+            ['groin', 'kneeL'],
+            ['kneeL', 'ankleL'],
+            ['groin', 'kneeR'],
+            ['kneeR', 'ankleR'],
+          ];
+          const pts: THREE.Vector3[] = [];
+          pairs.forEach(([a, b]) => {
+            pts.push(new THREE.Vector3(...nextMarkers[a]), new THREE.Vector3(...nextMarkers[b]));
+          });
+          stCur.rigMarkerLines.geometry.setFromPoints(pts);
+        }
+        return;
+      }
+
+      if (workspacePhaseRef.current !== 'stage' || modeRef.current !== 'rig') return;
 
       const curGlb =
-        importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current && a.visible && a.bones.length > 0) ||
-        importedAssetsRef.current.find((a) => a.visible && a.bones.length > 0) ||
+        importedAssetsRef.current.find(
+          (a) => a.id === selectedAssetIdRef.current && a.sentToStage && a.visible && a.bones.length > 0
+        ) ||
+        importedAssetsRef.current.find((a) => a.sentToStage && a.visible && a.bones.length > 0) ||
         null;
 
       if (curGlb && glbTransformModeRef.current === 'ik' && transform.object === stCur.glbIkHandle) {
@@ -839,11 +1274,205 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     const scratchWp = new THREE.Vector3();
     const scratchBoneWp = new THREE.Vector3();
 
+    let isUvPaintingStroke = false;
+    let isWeightPaintingStroke = false;
+    let activeStrokeSnapMap = new Map<HTMLCanvasElement, { canvas: HTMLCanvasElement; tex: THREE.CanvasTexture; data: ImageData }>();
+
+    const getPrepTargetObjects = (stCur: NonNullable<typeof threeRef.current>): THREE.Object3D[] => {
+      const sel = importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current);
+      if (sel) {
+        if (sel.transferredMeshes && sel.transferredMeshes.length > 0) {
+          return sel.transferredMeshes;
+        }
+        return [sel.object];
+      }
+      return stCur.importedGroup.children.filter((c) => !c.userData?.isRigGizmo);
+    };
+
+    const getUVRaycastHits = (e: PointerEvent, stCur: NonNullable<typeof threeRef.current>) => {
+      const rect = canvas.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const targets = getPrepTargetObjects(stCur);
+      if (targets.length === 0) return [];
+      return raycaster
+        .intersectObjects(targets, true)
+        .filter((h) => !h.object.userData?.isGameOutlineShell && !h.object.userData?.isRigGizmo);
+    };
+
+    const snapshotPaintCanvas = (mesh: THREE.Mesh) => {
+      const { canvas: c, tex } = ensurePaintableTexture(mesh);
+      if (!activeStrokeSnapMap.has(c)) {
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          activeStrokeSnapMap.set(c, {
+            canvas: c,
+            tex,
+            data: ctx.getImageData(0, 0, c.width, c.height),
+          });
+        }
+      }
+    };
+
+    const paintUvHit = (hit: THREE.Intersection) => {
+      const mesh = hit.object as THREE.Mesh;
+      if (!mesh || !mesh.isMesh) return;
+      snapshotPaintCanvas(mesh);
+      const uvCoord = hit.uv || new THREE.Vector2(0.5, 0.5);
+      paintTextureAtUV(
+        mesh,
+        uvCoord,
+        uvPaintColorRef.current,
+        uvPaintRadiusRef.current,
+        uvPaintOpacityRef.current,
+        uvPaintPatternRef.current
+      );
+      if (uvPaintSymmetryRef.current) {
+        const sel = importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current);
+        const refRoot = sel ? sel.object : mesh;
+        const mirrorHit = findMirroredMeshHitUV(refRoot, hit);
+        if (mirrorHit) {
+          snapshotPaintCanvas(mirrorHit.mesh);
+          paintTextureAtUV(
+            mirrorHit.mesh,
+            mirrorHit.uv,
+            uvPaintColorRef.current,
+            uvPaintRadiusRef.current,
+            uvPaintOpacityRef.current,
+            uvPaintPatternRef.current
+          );
+        }
+      }
+    };
+
+    const paintWeightHit = (hit: THREE.Intersection) => {
+      const sk = hit.object as THREE.SkinnedMesh;
+      if (!sk || !sk.isSkinnedMesh || !sk.skeleton) return;
+      const sel = importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current);
+      // Map selectedWeightBoneIdxRef across primary skeleton -> mesh skeleton
+      const allBones = sk.skeleton.bones;
+      let targetIdx = selectedWeightBoneIdxRef.current;
+      // Resolve bone name from selected asset's primary skeleton if multi-mesh
+      if (sel) {
+        let refBones: THREE.Bone[] | null = null;
+        if (sel.transferredMeshes && sel.transferredMeshes[0]?.skeleton) {
+          refBones = sel.transferredMeshes[0].skeleton.bones;
+        } else {
+          sel.object.traverse((o: any) => {
+            if (!refBones && o.isSkinnedMesh && o.skeleton) refBones = o.skeleton.bones;
+          });
+        }
+        const refBone = refBones?.[selectedWeightBoneIdxRef.current];
+        if (refBone) {
+          const found = allBones.findIndex((b) => b === refBone || b.name === refBone.name);
+          if (found >= 0) targetIdx = found;
+        }
+      }
+      if (targetIdx < 0 || targetIdx >= allBones.length) return;
+
+      let mirrorIdx: number | undefined;
+      if (weightPaintSymmetryRef.current) {
+        const names = allBones.map((b) => b.name);
+        const mirrorName = detectMirrorGLBBonePair(allBones[targetIdx].name, names);
+        if (mirrorName) {
+          const mi = names.indexOf(mirrorName);
+          if (mi >= 0) mirrorIdx = mi;
+        }
+      }
+
+      let explicitRestLocalCenter: THREE.Vector3 | undefined;
+      const posAttr = sk.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (posAttr && hit.face) {
+        const a = new THREE.Vector3().fromBufferAttribute(posAttr, hit.face.a);
+        const b = new THREE.Vector3().fromBufferAttribute(posAttr, hit.face.b);
+        const c = new THREE.Vector3().fromBufferAttribute(posAttr, hit.face.c);
+        explicitRestLocalCenter = a.add(b).add(c).multiplyScalar(1 / 3);
+      }
+
+      const changed = applyWeightPaintBrushToSkinnedMesh(
+        sk,
+        hit.point,
+        targetIdx,
+        weightPaintRadiusRef.current,
+        weightPaintStrengthRef.current,
+        weightPaintModeRef.current,
+        mirrorIdx,
+        explicitRestLocalCenter
+      );
+      if (changed) {
+        setWeightHeatmapDisplay(sk, targetIdx);
+      }
+    };
+
+    const finishPaintStroke = () => {
+      if (isUvPaintingStroke) {
+        if (activeStrokeSnapMap.size > 0) {
+          uvPaintUndoRef.current.push(Array.from(activeStrokeSnapMap.values()));
+          if (uvPaintUndoRef.current.length > 15) uvPaintUndoRef.current.shift();
+          setUvPaintUndoCount(uvPaintUndoRef.current.length);
+        }
+        activeStrokeSnapMap.clear();
+        isUvPaintingStroke = false;
+        orbit.enabled = true;
+      }
+      if (isWeightPaintingStroke) {
+        isWeightPaintingStroke = false;
+        orbit.enabled = true;
+      }
+    };
+
     const onPointerDown = (e: PointerEvent) => {
       downPos = { x: e.clientX, y: e.clientY };
+      const stCur = threeRef.current;
+      if (!stCur || e.button !== 0) return;
+
+      if (workspacePhaseRef.current === 'prep') {
+        if (prepSubTabRef.current === 'texture' && uvPaintActiveRef.current) {
+          const hits = getUVRaycastHits(e, stCur);
+          if (hits.length > 0 && (hits[0].object as any).isMesh) {
+            e.stopPropagation();
+            orbit.enabled = false;
+            isUvPaintingStroke = true;
+            activeStrokeSnapMap = new Map();
+            paintUvHit(hits[0]);
+            return;
+          }
+        }
+        if (prepSubTabRef.current === 'weights' && weightPaintActiveRef.current) {
+          const hits = getUVRaycastHits(e, stCur).filter((h) => (h.object as any).isSkinnedMesh);
+          if (hits.length > 0) {
+            e.stopPropagation();
+            orbit.enabled = false;
+            isWeightPaintingStroke = true;
+            paintWeightHit(hits[0]);
+            return;
+          }
+        }
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const stCur = threeRef.current;
+      if (!stCur) return;
+      if (isUvPaintingStroke) {
+        const hits = getUVRaycastHits(e, stCur);
+        if (hits.length > 0 && (hits[0].object as any).isMesh) {
+          paintUvHit(hits[0]);
+        }
+      } else if (isWeightPaintingStroke) {
+        const hits = getUVRaycastHits(e, stCur).filter((h) => (h.object as any).isSkinnedMesh);
+        if (hits.length > 0) {
+          paintWeightHit(hits[0]);
+        }
+      }
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (isUvPaintingStroke || isWeightPaintingStroke) {
+        finishPaintStroke();
+        return;
+      }
       if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 6) return;
       const stCur = threeRef.current;
       if (!stCur) return;
@@ -852,8 +1481,44 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointer, camera);
 
+      if (workspacePhaseRef.current === 'prep') {
+        if (rigMarkersActiveRef.current && stCur.rigMarkersGroup.visible) {
+          const markerMeshes = Object.values(stCur.rigMarkerMeshes).filter(Boolean) as THREE.Object3D[];
+          const mHits = raycaster.intersectObjects(markerMeshes, false);
+          if (mHits.length > 0) {
+            const mk = mHits[0].object.userData?.rigMarkerKey as MixamoMarkerKey | undefined;
+            if (mk) {
+              setSelectedRigMarkerKey(mk);
+              return;
+            }
+          }
+        }
+        const visAssets = importedAssetsRef.current.filter((a) => a.visible);
+        const hits = raycaster
+          .intersectObjects(
+            visAssets.map((a) => a.object),
+            true
+          )
+          .filter((h) => !h.object.userData?.isGameOutlineShell && !h.object.userData?.isRigGizmo);
+        if (hits.length > 0) {
+          let cur: THREE.Object3D | null = hits[0].object;
+          while (cur) {
+            const found = importedAssetsRef.current.find((a) => a.object === cur);
+            if (found) {
+              setSelectedAssetId(found.id);
+              if (found.bones[0]) setSelectedGlbBoneName(found.bones[0].name);
+              break;
+            }
+            cur = cur.parent;
+          }
+        }
+        return;
+      }
+
       if (modeRef.current === 'assemble') {
-        const meshes = importedAssetsRef.current.filter((a) => a.visible).map((a) => a.object);
+        const meshes = importedAssetsRef.current
+          .filter((a) => a.sentToStage && a.visible)
+          .map((a) => a.object);
         const hits = raycaster.intersectObjects(meshes, true);
         if (hits.length > 0) {
           let cur: THREE.Object3D | null = hits[0].object;
@@ -908,7 +1573,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
             if (aId) setSelectedAssetId(aId);
             setSelectedAttachmentId(null);
             setSelectedGlbBoneName(bName);
-            const targetAsset = importedAssetsRef.current.find((a) => a.id === aId) || importedAssetsRef.current.find((a) => a.visible && a.bones.length > 0);
+            const targetAsset =
+              importedAssetsRef.current.find((a) => a.id === aId) ||
+              importedAssetsRef.current.find((a) => a.sentToStage && a.visible && a.bones.length > 0);
             const idx = targetAsset?.bones.findIndex((b) => b.name === bName) ?? -1;
             if (!isGLBRootOrPelvisBone(bName, idx) && glbTransformModeRef.current === 'translate') {
               setGlbTransformMode('ik');
@@ -920,8 +1587,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
 
       // 1b) Direct click on GLB character mesh -> pick exact deforming bone via skinWeights!
       const activeNativeAsset =
-        importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current && a.visible && a.bones.length > 0) ||
-        importedAssetsRef.current.find((a) => a.visible && a.bones.length > 0);
+        importedAssetsRef.current.find(
+          (a) => a.id === selectedAssetIdRef.current && a.sentToStage && a.visible && a.bones.length > 0
+        ) ||
+        importedAssetsRef.current.find((a) => a.sentToStage && a.visible && a.bones.length > 0);
       if (activeNativeAsset) {
         const meshHits = raycaster
           .intersectObject(activeNativeAsset.object, true)
@@ -953,9 +1622,30 @@ export const Studio3D: React.FC<Studio3DProps> = ({
           const k = ikHits[0].object.userData.ikKey as 'handL' | 'handR' | 'footL' | 'footR';
           setSelectedAttachmentId(null);
           setSelectedIKKey(k);
+          setSelectedJointId(k);
           transform.setMode('translate');
           transform.attach(stCur.ikHandles[k]);
           return;
+        }
+      }
+
+      // 2b) Clickable procedural joint pin spheres (work in both IK & FK for quick Axis X/Y/Z posing)
+      if (!activeNativeAsset && stCur.rigPinHandlesGroup.visible && stCur.rigPinHandles.length > 0) {
+        const pinHits = raycaster.intersectObjects(
+          stCur.rigPinHandles.map((h) => h.mesh),
+          false
+        );
+        if (pinHits.length > 0) {
+          const jId = pinHits[0].object.userData?.rigJointId as BoneId3D | undefined;
+          if (jId && stCur.rig.joints[jId]) {
+            setSelectedAttachmentId(null);
+            setSelectedJointId(jId);
+            if (rigControlRef.current === 'fk') {
+              transform.setMode(jId === 'hips' ? 'translate' : 'rotate');
+              transform.attach(stCur.rig.joints[jId]!.pivot);
+            }
+            return;
+          }
         }
       }
 
@@ -977,7 +1667,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     };
 
     canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', finishPaintStroke);
 
     const onResize = () => {
       if (!host) return;
@@ -1010,18 +1702,19 @@ export const Studio3D: React.FC<Studio3DProps> = ({
           }
         }
 
-        if (glbPlayingRef.current) {
+        if (glbPlayingRef.current && workspacePhaseRef.current === 'stage') {
           importedAssetsRef.current.forEach((a) => {
-            if (a.visible && a.mixer) a.mixer.update(dt);
+            if (a.sentToStage && a.visible && a.mixer) a.mixer.update(dt);
           });
         }
 
-        if (vfxItemsRef.current.length > 0) {
+        if (vfxItemsRef.current.length > 0 && workspacePhaseRef.current === 'stage') {
           updateVFX3DList(vfxItemsRef.current, dt, elapsed);
         }
 
-        // Sync clickable GLB bone handle spheres
+        // Sync clickable GLB bone handle spheres (Stage only)
         stCur.glbBoneHandlesGroup.visible =
+          workspacePhaseRef.current === 'stage' &&
           modeRef.current === 'rig' &&
           showGizmosRef.current &&
           showGlbSkeletonRef.current &&
@@ -1033,7 +1726,47 @@ export const Studio3D: React.FC<Studio3DProps> = ({
           }
         }
 
-        if (stCur.comGroup.visible && modeRef.current === 'rig' && stCur.rig.joints.hips) {
+        // Sync clickable procedural joint pin spheres (Stage only)
+        const hasVisibleNativeRig = importedAssetsRef.current.some(
+          (a) => a.sentToStage && a.visible && a.bones.length > 0
+        );
+        stCur.rigPinHandlesGroup.visible =
+          workspacePhaseRef.current === 'stage' &&
+          modeRef.current === 'rig' &&
+          showGizmosRef.current &&
+          showRigPinsRef.current &&
+          stCur.rigGroup.visible &&
+          !hasVisibleNativeRig &&
+          stCur.rigPinHandles.length > 0;
+        if (stCur.rigPinHandlesGroup.visible) {
+          for (const h of stCur.rigPinHandles) {
+            h.pivot.getWorldPosition(scratchBoneWp);
+            h.mesh.position.copy(scratchBoneWp);
+          }
+        }
+
+        // Sync Weapon Anchor Gizmo sphere in Prep
+        const selAnchorAsset =
+          workspacePhaseRef.current === 'prep' &&
+          (prepSubTabRef.current === 'library' || prepSubTabRef.current === 'anchor')
+            ? importedAssetsRef.current.find(
+                (a) => a.id === selectedAssetIdRef.current && a.role === 'weapon'
+              )
+            : null;
+        if (selAnchorAsset?.anchorWrapper) {
+          selAnchorAsset.anchorWrapper.getWorldPosition(scratchWp);
+          stCur.anchorGizmoMesh.position.copy(scratchWp);
+          stCur.anchorGizmoMesh.visible = true;
+        } else {
+          stCur.anchorGizmoMesh.visible = false;
+        }
+
+        if (
+          stCur.comGroup.visible &&
+          workspacePhaseRef.current === 'stage' &&
+          modeRef.current === 'rig' &&
+          stCur.rig.joints.hips
+        ) {
           stCur.rig.joints.hips.pivot.getWorldPosition(scratchWp);
           stCur.comGroup.position.set(scratchWp.x, 0, scratchWp.z);
           const posAttr = stCur.comLine.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -1061,7 +1794,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       clearTimeout(frameId);
       ro.disconnect();
       canvas.removeEventListener('pointerdown', onPointerDown);
+      canvas.removeEventListener('pointermove', onPointerMove);
       canvas.removeEventListener('pointerup', onPointerUp);
+      canvas.removeEventListener('pointercancel', finishPaintStroke);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       orbit.dispose();
       transform.dispose();
@@ -1071,20 +1806,252 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     };
   }, []);
 
-  // Sync TransformControls space, gizmos, visibility
+  // Sync TransformControls space, gizmos, phase-aware visibility & weapon bone mounting
   useEffect(() => {
     const st = threeRef.current;
     if (!st) return;
 
-    const hasGlbInScene = importedAssets.some((a) => a.visible);
     const selectedAtt = attachments.find((a) => a.id === selectedAttachmentId);
-    const selectedAsset = importedAssets.find((a) => a.id === selectedAssetId);
+    const selectedAsset = importedAssets.find((a) => a.id === selectedAssetId) || null;
     const selectedVfx = vfxItems.find((v) => v.id === selectedVfxId);
-    const usingNativeGlbRig = Boolean(activeGlbAsset);
+
+    const mountRootToBone = (child: THREE.Object3D, bone: THREE.Object3D) => {
+      if (child.parent !== bone) bone.add(child);
+      bone.updateMatrixWorld(true);
+      const ws = new THREE.Vector3();
+      bone.getWorldScale(ws);
+      child.position.set(0, 0, 0);
+      child.rotation.set(0, 0, 0);
+      child.scale.set(
+        Math.abs(ws.x) > 1e-4 ? 1 / ws.x : 1,
+        Math.abs(ws.y) > 1e-4 ? 1 / ws.y : 1,
+        Math.abs(ws.z) > 1e-4 ? 1 / ws.z : 1
+      );
+    };
+
+    const mountRootToWorldStaging = (child: THREE.Object3D, yPos: number) => {
+      if (child.parent !== st.importedGroup) st.importedGroup.add(child);
+      child.position.set(0, yPos, 0);
+      child.rotation.set(0, 0, 0);
+      child.scale.set(1, 1, 1);
+    };
 
     st.importedGroup.visible = true;
-    st.rigGroup.visible = showMannequinMesh && (!hasGlbInScene || !usingNativeGlbRig);
+
+    if (workspacePhase === 'prep') {
+      const prepCharGlb = activeTargetChar;
+      const showGuide =
+        showGuideCharInPrep &&
+        selectedAsset &&
+        prepCharGlb &&
+        selectedAsset.id !== prepCharGlb.id &&
+        (selectedAsset.role === 'garment' || selectedAsset.role === 'weapon');
+
+      // NEVER overlap the built-in robot mannequin over ANY imported character!
+      // Only show it when NO imported character exists and user either has an empty scene or enabled fallback guide.
+      const showFallbackMannequin =
+        !prepCharGlb &&
+        (importedAssets.length === 0 ||
+          (useMannequinFallbackInPrep &&
+            selectedAsset &&
+            (selectedAsset.role === 'garment' || selectedAsset.role === 'weapon')));
+
+      st.vfxGroup.visible = false;
+      st.rigGroup.visible = Boolean(showFallbackMannequin);
+      setRig3DMannequinVisible(st.rig, st.rigGroup.visible);
+
+      const markersVisible =
+        rigMarkersActive &&
+        Boolean(rigMarkers) &&
+        selectedAsset?.role === 'character' &&
+        selectedAsset.bones.length === 0;
+      st.rigMarkersGroup.visible = markersVisible;
+      if (markersVisible && rigMarkers) {
+        (Object.keys(rigMarkers) as MixamoMarkerKey[]).forEach((mk) => {
+          const mesh = st.rigMarkerMeshes[mk];
+          if (!mesh) return;
+          mesh.position.set(...rigMarkers[mk]);
+          const isSelMarker = mk === selectedRigMarkerKey;
+          mesh.scale.setScalar(isSelMarker ? 1.45 : 1.0);
+        });
+        if (st.rigMarkerLines) {
+          const pairs: [MixamoMarkerKey, MixamoMarkerKey][] = [
+            ['chin', 'groin'],
+            ['chin', 'shoulderL'],
+            ['shoulderL', 'elbowL'],
+            ['elbowL', 'wristL'],
+            ['chin', 'shoulderR'],
+            ['shoulderR', 'elbowR'],
+            ['elbowR', 'wristR'],
+            ['groin', 'kneeL'],
+            ['kneeL', 'ankleL'],
+            ['groin', 'kneeR'],
+            ['kneeR', 'ankleR'],
+          ];
+          const pts: THREE.Vector3[] = [];
+          pairs.forEach(([a, b]) => {
+            pts.push(new THREE.Vector3(...rigMarkers[a]), new THREE.Vector3(...rigMarkers[b]));
+          });
+          st.rigMarkerLines.geometry.setFromPoints(pts);
+        }
+      }
+
+      importedAssets.forEach((a) => {
+        const isSel = a.id === selectedAsset?.id;
+        const isBoundParentOfSel = Boolean(
+          selectedAsset?.transferredMeshes?.length &&
+            selectedAsset.boundCharacterId === a.id
+        );
+        const isGuide = Boolean(
+          (showGuide && prepCharGlb && a.id === prepCharGlb.id) || isBoundParentOfSel
+        );
+        const vis = isSel || isGuide;
+        const hasTransferred = Boolean(a.transferredMeshes && a.transferredMeshes.length > 0);
+
+        if (a.anchorWrapper && a.role === 'weapon') {
+          if (
+            isSel &&
+            (prepSubTab === 'library' || prepSubTab === 'anchor') &&
+            previewMountedAnchor
+          ) {
+            const targetBone = resolveCharacterBoneForAlias(
+              activeWeightCharGlb,
+              st.rig,
+              a.anchorConfig.targetBone
+            );
+            mountRootToBone(a.anchorWrapper, targetBone);
+          } else {
+            mountRootToWorldStaging(
+              a.anchorWrapper,
+              isSel && (prepSubTab === 'library' || prepSubTab === 'anchor') ? 1.0 : 0
+            );
+          }
+          a.anchorWrapper.visible = vis;
+        }
+
+        if (hasTransferred) {
+          a.object.visible = false;
+          a.transferredMeshes!.forEach((sk) => {
+            sk.visible = vis;
+            if (sk.userData?._gameOutlinePeer) sk.userData._gameOutlinePeer.visible = vis;
+          });
+        } else {
+          a.object.visible = vis;
+        }
+
+        if (a.skeletonHelper) {
+          a.skeletonHelper.visible =
+            showGizmos &&
+            showGlbSkeleton &&
+            vis &&
+            (prepSubTab === 'weights' || (isSel && a.role === 'character'));
+        }
+      });
+
+      Object.values(st.ikHandles).forEach((m) => (m.visible = false));
+      st.glbIkHandle.visible = false;
+      st.grid.visible = showGizmos;
+      st.axes.visible = showGizmos;
+      st.transform.setSpace(gizmoSpace === 'global' ? 'world' : 'local');
+
+      const paintingActive =
+        (prepSubTab === 'texture' && uvPaintActive) ||
+        (prepSubTab === 'weights' && weightPaintActive);
+
+      if (markersVisible && selectedRigMarkerKey && st.rigMarkerMeshes[selectedRigMarkerKey]) {
+        st.transform.getHelper().visible = showGizmos;
+        st.transform.setMode('translate');
+        st.transform.attach(st.rigMarkerMeshes[selectedRigMarkerKey]!);
+        return;
+      }
+
+      const canAttachPrepGizmo =
+        !paintingActive &&
+        (prepSubTab === 'library' || prepSubTab === 'anchor') &&
+        Boolean(selectedAsset) &&
+        !(selectedAsset?.transferredMeshes && selectedAsset.transferredMeshes.length > 0) &&
+        !(selectedAsset?.role === 'weapon' && previewMountedAnchor);
+
+      st.transform.getHelper().visible = showGizmos && canAttachPrepGizmo;
+      if (canAttachPrepGizmo && selectedAsset) {
+        st.transform.setMode(assetTransformMode);
+        st.transform.attach(selectedAsset.anchorWrapper || selectedAsset.object);
+      } else {
+        st.transform.detach();
+      }
+      return;
+    }
+
+    // STAGE PHASE (Estúdio 3D & Rig)
+    st.rigMarkersGroup.visible = false;
+    const stageCharGlb =
+      importedAssets.find(
+        (a) => a.sentToStage && a.role === 'character' && a.visible && a.bones.length > 0
+      ) ||
+      importedAssets.find((a) => a.sentToStage && a.visible && a.bones.length > 0) ||
+      null;
+    const usingNativeGlbRig = Boolean(stageCharGlb);
+    const hasStageCharacter = importedAssets.some(
+      (a) => a.sentToStage && a.role === 'character' && a.visible
+    );
+
     st.vfxGroup.visible = true;
+    st.rigGroup.visible = showMannequinMesh && !hasStageCharacter;
+    setRig3DMannequinVisible(st.rig, st.rigGroup.visible);
+
+    importedAssets.forEach((a) => {
+      const stageVisible =
+        a.sentToStage &&
+        a.visible &&
+        (a.role === 'garment' || a.role === 'weapon' ? a.equippedInStage : true);
+      const isBoundParentVisible =
+        a.role === 'character' &&
+        importedAssets.some(
+          (g) =>
+            g.boundCharacterId === a.id &&
+            g.sentToStage &&
+            g.visible &&
+            g.transferredMeshes &&
+            g.transferredMeshes.length > 0 &&
+            (g.role === 'garment' ? g.equippedInStage : true)
+        );
+      const effectiveVisible = stageVisible || isBoundParentVisible;
+      const hasTransferred = Boolean(a.transferredMeshes && a.transferredMeshes.length > 0);
+
+      if (a.anchorWrapper && a.role === 'weapon') {
+        if (stageVisible) {
+          const targetBone = resolveCharacterBoneForAlias(
+            stageCharGlb,
+            st.rig,
+            a.anchorConfig.targetBone
+          );
+          mountRootToBone(a.anchorWrapper, targetBone);
+          a.anchorWrapper.visible = true;
+        } else {
+          mountRootToWorldStaging(a.anchorWrapper, 0);
+          a.anchorWrapper.visible = false;
+        }
+      }
+
+      if (hasTransferred) {
+        a.object.visible = false;
+        a.transferredMeshes!.forEach((sk) => {
+          sk.visible = stageVisible;
+          if (sk.userData?._gameOutlinePeer) sk.userData._gameOutlinePeer.visible = stageVisible;
+        });
+      } else {
+        a.object.visible = effectiveVisible;
+      }
+
+      if (a.skeletonHelper) {
+        a.skeletonHelper.visible =
+          showGizmos &&
+          showGlbSkeleton &&
+          effectiveVisible &&
+          (mode === 'assemble' || mode === 'rig') &&
+          (showAllGlbBones || a.bones.length <= 65);
+      }
+    });
 
     st.rig.propKatana.visible = propType === 'katana' && st.rig.archetype !== 'quadruped';
     st.rig.propStaff.visible = propType === 'staff' && st.rig.archetype !== 'quadruped';
@@ -1098,24 +2065,13 @@ export const Studio3D: React.FC<Studio3DProps> = ({
         st.rigGroup.visible;
     });
 
-    importedAssets.forEach((a) => {
-      if (a.skeletonHelper) {
-        a.skeletonHelper.visible =
-          showGizmos &&
-          showGlbSkeleton &&
-          a.visible &&
-          (mode === 'assemble' || mode === 'rig') &&
-          (showAllGlbBones || a.bones.length <= 65);
-      }
-    });
-
     st.grid.visible = showGizmos;
     st.axes.visible = showGizmos;
     st.transform.setSpace(gizmoSpace === 'global' ? 'world' : 'local');
 
     const hasTarget =
       (mode === 'rig' && (usingNativeGlbRig || st.rigGroup.visible || !!selectedAtt)) ||
-      (mode === 'assemble' && !!selectedAsset && selectedAsset.visible) ||
+      (mode === 'assemble' && !!selectedAsset && selectedAsset.sentToStage && selectedAsset.visible) ||
       (mode === 'vfx' && !!selectedVfx);
 
     st.transform.getHelper().visible = showGizmos && hasTarget;
@@ -1125,16 +2081,16 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       if (selectedAtt) {
         st.transform.setMode('translate');
         st.transform.attach(selectedAtt.object);
-      } else if (usingNativeGlbRig && activeGlbAsset) {
-        const selIdx = activeGlbAsset.bones.findIndex((b) => b.name === selectedGlbBoneName);
+      } else if (usingNativeGlbRig && stageCharGlb) {
+        const selIdx = stageCharGlb.bones.findIndex((b) => b.name === selectedGlbBoneName);
         const boneObj =
-          (selIdx >= 0 ? activeGlbAsset.bones[selIdx]?.bone : activeGlbAsset.bones[0]?.bone) || null;
-        const selName = selIdx >= 0 ? selectedGlbBoneName : activeGlbAsset.bones[0]?.name || '';
+          (selIdx >= 0 ? stageCharGlb.bones[selIdx]?.bone : stageCharGlb.bones[0]?.bone) || null;
+        const selName = selIdx >= 0 ? selectedGlbBoneName : stageCharGlb.bones[0]?.name || '';
         const isRoot = isGLBRootOrPelvisBone(selName, selIdx);
 
         if (boneObj) {
           if (glbTransformMode === 'ik') {
-            const chainInfo = resolveGLBIKChain(activeGlbAsset, selName);
+            const chainInfo = resolveGLBIKChain(stageCharGlb, selName);
             if (chainInfo) {
               const wp = new THREE.Vector3();
               chainInfo.endEffector.getWorldPosition(wp);
@@ -1170,9 +2126,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       } else {
         st.transform.detach();
       }
-    } else if (mode === 'assemble' && selectedAsset && selectedAsset.visible) {
+    } else if (mode === 'assemble' && selectedAsset && selectedAsset.sentToStage && selectedAsset.visible) {
       st.transform.setMode(assetTransformMode);
-      st.transform.attach(selectedAsset.object);
+      st.transform.attach(selectedAsset.anchorWrapper || selectedAsset.object);
     } else if (mode === 'vfx' && selectedVfx) {
       st.transform.setMode(vfxTransformMode);
       st.transform.attach(selectedVfx.root);
@@ -1180,6 +2136,18 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       st.transform.detach();
     }
   }, [
+    workspacePhase,
+    prepSubTab,
+    showGuideCharInPrep,
+    useMannequinFallbackInPrep,
+    rigMarkersActive,
+    rigMarkers,
+    selectedRigMarkerKey,
+    uvPaintActive,
+    weightPaintActive,
+    previewMountedAnchor,
+    activeTargetChar,
+    activeWeightCharGlb,
     mode,
     rigControlMode,
     selectedJointId,
@@ -1262,6 +2230,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
   }, [liteMode]);
 
   // Sync LookDev (Toon, Outline with alpha-card fix, Surface texture, CoM)
+  const isWeightHeatmapOn =
+    workspacePhase === 'prep' && prepSubTab === 'weights' && weightPaintActive;
+
   useEffect(() => {
     const st = threeRef.current;
     if (!st) return;
@@ -1276,10 +2247,13 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       textureKind: gameTexture,
     };
     applyGameStyleToObject(st.rig.root, styleOpts, maxAniso);
-    if (st.importedGroup) applyGameStyleToObject(st.importedGroup, styleOpts, maxAniso);
-    st.comGroup.visible = showCoM;
-    setRig3DMannequinVisible(st.rig, showMannequinMesh && !activeGlbAsset);
+    if (!isWeightHeatmapOn && st.importedGroup) {
+      applyGameStyleToObject(st.importedGroup, styleOpts, maxAniso);
+    }
+    st.comGroup.visible = workspacePhase === 'stage' && showCoM;
   }, [
+    workspacePhase,
+    isWeightHeatmapOn,
     toonMode,
     toonSteps,
     gameOutline,
@@ -1291,6 +2265,44 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     importedAssets,
     activeGlbAsset,
   ]);
+
+  // Sync Manual Weight Paint Heatmap overlay cleanly without LookDev interference
+  useEffect(() => {
+    const st = threeRef.current;
+    if (!st) return;
+    setWeightHeatmapDisplay(st.importedGroup, -1);
+    if (!isWeightHeatmapOn) return;
+    const sel = importedAssets.find((a) => a.id === selectedAssetId) || null;
+    if (!sel) return;
+    const targets: THREE.Object3D[] =
+      sel.transferredMeshes && sel.transferredMeshes.length > 0
+        ? sel.transferredMeshes
+        : [sel.object];
+
+    let refBones: THREE.Bone[] | null = null;
+    for (const t of targets) {
+      t.traverse((o: any) => {
+        if (!refBones && o.isSkinnedMesh && o.skeleton) {
+          refBones = o.skeleton.bones as THREE.Bone[];
+        }
+      });
+    }
+    const resolvedBones = refBones as THREE.Bone[] | null;
+    const refBone: THREE.Bone | null = resolvedBones?.[selectedWeightBoneIdx] ?? null;
+    targets.forEach((t) => {
+      t.traverse((o: any) => {
+        if (!o.isSkinnedMesh || !o.skeleton) return;
+        let idx = selectedWeightBoneIdx;
+        if (refBone) {
+          const matched = o.skeleton.bones.findIndex(
+            (b: THREE.Bone) => b === refBone || b.name === refBone.name
+          );
+          if (matched >= 0) idx = matched;
+        }
+        setWeightHeatmapDisplay(o, idx);
+      });
+    });
+  }, [isWeightHeatmapOn, importedAssets, selectedAssetId, selectedWeightBoneIdx]);
 
   // Multi-frame 3D Onion Skin (works for both GLB + Mannequin and posterior-only keyframes)
   useEffect(() => {
@@ -1693,24 +2705,45 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       const st = threeRef.current;
       if (!st) return;
       const box = new THREE.Box3();
-      const visAssets = importedAssetsRef.current.filter((a) => a.visible);
-      if (visAssets.length > 0) {
-        visAssets.forEach((a) => box.expandByObject(a.object));
-      } else if (st.rigGroup.visible) {
-        box.expandByObject(st.rigGroup);
+      if (workspacePhaseRef.current === 'prep') {
+        const sel = importedAssetsRef.current.find((a) => a.id === selectedAssetIdRef.current);
+        if (sel) {
+          if (sel.transferredMeshes && sel.transferredMeshes.length > 0) {
+            sel.transferredMeshes.forEach((m) => box.expandByObject(m));
+          } else {
+            box.expandByObject(sel.anchorWrapper || sel.object);
+          }
+        } else {
+          const visAssets = importedAssetsRef.current.filter((a) => a.visible);
+          if (visAssets.length > 0) visAssets.forEach((a) => box.expandByObject(a.object));
+          else if (st.rigGroup.visible) box.expandByObject(st.rigGroup);
+        }
+      } else {
+        const visAssets = importedAssetsRef.current.filter((a) => a.sentToStage && a.visible);
+        if (visAssets.length > 0) {
+          visAssets.forEach((a) => {
+            if (a.transferredMeshes && a.transferredMeshes.length > 0) {
+              a.transferredMeshes.forEach((m) => box.expandByObject(m));
+            } else {
+              box.expandByObject(a.anchorWrapper || a.object);
+            }
+          });
+        } else if (st.rigGroup.visible) {
+          box.expandByObject(st.rigGroup);
+        }
+        if (st.vfxGroup.children.length > 0) box.expandByObject(st.vfxGroup);
       }
-      if (st.vfxGroup.children.length > 0) box.expandByObject(st.vfxGroup);
       if (box.isEmpty()) box.setFromCenterAndSize(new THREE.Vector3(0, 1, 0), new THREE.Vector3(1.5, 2, 1.5));
 
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
-      const radius = Math.max(1.2, size.length() * 0.55);
+      const radius = Math.max(0.85, size.length() * 0.55);
       const fovRad = (st.camera.fov * Math.PI) / 180;
-      const dist = Math.max(2.7, (radius / Math.tan(fovRad * 0.5)) * 1.2);
+      const dist = Math.max(1.8, (radius / Math.tan(fovRad * 0.5)) * 1.2);
       const target = center.clone();
-      target.y = Math.max(0.2, target.y - size.y * 0.12);
+      target.y = Math.max(0.15, target.y - size.y * 0.1);
       const camPos = target.clone().addScaledVector(new THREE.Vector3(0.55, 0.34, 0.76).normalize(), dist);
-      camPos.y = Math.max(0.4, camPos.y);
+      camPos.y = Math.max(0.35, camPos.y);
       st.camTransition = { pos: camPos, target };
       if (!silent) notify('Cena enquadrada na câmera!');
     },
@@ -1784,30 +2817,6 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               }
             });
 
-            const box = new THREE.Box3().setFromObject(model);
-            const size = box.getSize(new THREE.Vector3());
-            const center = box.getCenter(new THREE.Vector3());
-            const maxDim = Math.max(size.x, size.y, size.z) || 1;
-            const isoScale = 2.0 / maxDim;
-            let usedScale = isoScale;
-            let posOffset = new THREE.Vector3(
-              -center.x * isoScale,
-              -box.min.y * isoScale,
-              -center.z * isoScale
-            );
-
-            if (preserveBlenderScale && st.assemblyRefScale !== null && st.assemblyRefOffset !== null) {
-              usedScale = st.assemblyRefScale;
-              posOffset = st.assemblyRefOffset.clone();
-            } else {
-              st.assemblyRefScale = isoScale;
-              st.assemblyRefOffset = posOffset.clone();
-            }
-
-            model.scale.setScalar(usedScale);
-            model.position.copy(posOffset);
-            st.importedGroup.add(model);
-
             const bonesFound: { name: string; bone: THREE.Bone }[] = [];
             const usedBoneNames = new Set<string>();
             model.traverse((o: any) => {
@@ -1822,6 +2831,48 @@ export const Studio3D: React.FC<Studio3DProps> = ({
                 bonesFound.push({ name: bn, bone: o });
               }
             });
+
+            const role = guessAssetRole(file.name, bonesFound.length, guessedSlot);
+            const anchorConfig = createDefaultAnchorConfig(guessedSlot, role);
+            const rawInfo = computeRawBoundsInfo(model);
+
+            const box = new THREE.Box3().setFromObject(model);
+            const size = box.getSize(new THREE.Vector3());
+            const center = box.getCenter(new THREE.Vector3());
+            const maxDim = Math.max(size.x, size.y, size.z) || 1;
+            const isoScale = role === 'weapon' ? 0.78 / maxDim : 2.0 / maxDim;
+            let usedScale = isoScale;
+            let posOffset = new THREE.Vector3(
+              -center.x * isoScale,
+              -box.min.y * isoScale,
+              -center.z * isoScale
+            );
+
+            if (
+              role !== 'weapon' &&
+              preserveBlenderScale &&
+              st.assemblyRefScale !== null &&
+              st.assemblyRefOffset !== null
+            ) {
+              usedScale = st.assemblyRefScale;
+              posOffset = st.assemblyRefOffset.clone();
+            } else if (role === 'character') {
+              st.assemblyRefScale = isoScale;
+              st.assemblyRefOffset = posOffset.clone();
+            }
+
+            let anchorWrapper: THREE.Group | undefined;
+            if (role === 'weapon') {
+              anchorWrapper = new THREE.Group();
+              anchorWrapper.name = `Anchor_${cleanName}`;
+              anchorWrapper.add(model);
+              anchorWrapper.position.set(0, 1.0, 0);
+              st.importedGroup.add(anchorWrapper);
+            } else {
+              model.scale.setScalar(usedScale);
+              model.position.copy(posOffset);
+              st.importedGroup.add(model);
+            }
 
             let helper: THREE.SkeletonHelper | null = null;
             if (bonesFound.length > 0) {
@@ -1838,23 +2889,30 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               mixer.update(0);
               setActiveClipIdx(0);
             }
-            // Never auto-lock the skeleton by running clip playback while posing
             glbPlayingRef.current = false;
             setGlbPlaying(false);
 
             const initialBoneName = pickBestInitialGLBBone(bonesFound);
             const { boneGroups, boneLabels } = buildGLBSpatialBoneMeta(bonesFound, model);
 
+            const inStagePhase = workspacePhaseRef.current === 'stage';
             const newItem: ImportedAssetItem = {
               id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               name: cleanName,
+              role,
               slot: guessedSlot,
+              sentToStage: inStagePhase,
+              equippedInStage: true,
               visible: true,
               scaleMult: 1,
               baseScale: usedScale,
               boxMinY: box.min.y,
               center,
               object: model,
+              anchorWrapper,
+              anchorConfig,
+              longestAxis: rawInfo.longestAxis,
+              rawBounds: rawInfo.rawBounds,
               bones: bonesFound,
               boneGroups,
               boneLabels,
@@ -1867,8 +2925,12 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               triangleCount: rigInfo.triangleCount,
             };
 
-            setShowMannequinMesh(false);
+            if (role === 'weapon') {
+              applyAnchorTransformToAsset(newItem);
+            }
+
             setSelectedAttachmentId(null);
+            setRigMarkersActive(false);
             setGlbTransformMode('ik');
             setShowAllGlbBones(bonesFound.length <= 65);
             setImportedAssets((prev) => [...prev, newItem]);
@@ -1878,12 +2940,22 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               setAttachBoneId(initialBoneName);
             }
             refreshMorphTargetsList();
-            setMode(bonesFound.length > 0 ? 'rig' : 'assemble');
+            if (inStagePhase) {
+              setMode(bonesFound.length > 0 ? 'rig' : 'assemble');
+            }
             setTimeout(() => frameSceneBounds(true), 40);
             notify(
-              bonesFound.length > 0
-                ? `"${cleanName}" carregado (${bonesFound.length} ossos)! Clique no membro e use Puxar IK (G) ou Girar (R).`
-                : `"${cleanName}" adicionado como Prop/Cenário!`
+              inStagePhase
+                ? `"${cleanName}" carregado na cena!`
+                : `"${cleanName}" pronto no Tratamento 3D (${
+                    role === 'character'
+                      ? `${bonesFound.length} ossos`
+                      : role === 'weapon'
+                      ? 'Arma'
+                      : role === 'scenario'
+                      ? 'Cenário'
+                      : 'Roupa/Modular'
+                  })!`
             );
           },
           () => notify(`Erro ao importar "${file.name}". No Blender, exporte .GLB sem compressão Draco.`)
@@ -1894,14 +2966,29 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     });
   };
 
+  const cleanupTransferredMeshes = (asset: ImportedAssetItem) => {
+    if (!asset.transferredMeshes || asset.transferredMeshes.length === 0) return;
+    asset.transferredMeshes.forEach((sk) => {
+      const peer = sk.userData?._gameOutlinePeer as THREE.Object3D | undefined;
+      if (peer && peer.parent) peer.parent.remove(peer);
+      if (sk.parent) sk.parent.remove(sk);
+      if (sk.geometry) sk.geometry.dispose();
+    });
+  };
+
   const removeImportedAsset = (id: string) => {
     const st = threeRef.current;
     const found = importedAssets.find((a) => a.id === id);
     if (st && found) {
       st.transform.detach();
-      st.importedGroup.remove(found.object);
+      cleanupTransferredMeshes(found);
+      const rootNode = found.anchorWrapper || found.object;
+      if (rootNode.parent) rootNode.parent.remove(rootNode);
+      if (found.object.parent && found.object.parent !== found.anchorWrapper) {
+        found.object.parent.remove(found.object);
+      }
       if (found.skeletonHelper) {
-        st.importedGroup.remove(found.skeletonHelper);
+        if (found.skeletonHelper.parent) found.skeletonHelper.parent.remove(found.skeletonHelper);
         found.skeletonHelper.dispose();
       }
       if (found.mixer) found.mixer.stopAllAction();
@@ -1928,9 +3015,11 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     if (!st) return;
     st.transform.detach();
     importedAssets.forEach((a) => {
-      st.importedGroup.remove(a.object);
+      cleanupTransferredMeshes(a);
+      const rootNode = a.anchorWrapper || a.object;
+      if (rootNode.parent) rootNode.parent.remove(rootNode);
       if (a.skeletonHelper) {
-        st.importedGroup.remove(a.skeletonHelper);
+        if (a.skeletonHelper.parent) a.skeletonHelper.parent.remove(a.skeletonHelper);
         a.skeletonHelper.dispose();
       }
       if (a.mixer) a.mixer.stopAllAction();
@@ -1948,6 +3037,844 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     setShowMannequinMesh(true);
     notify('Cena limpa!');
   };
+
+  const updateAssetRoleAndWrap = (id: string, nextRole: AssetRole3D) => {
+    const st = threeRef.current;
+    if (!st) return;
+    setImportedAssets((prev) =>
+      prev.map((a) => {
+        if (a.id !== id) return a;
+        cleanupTransferredMeshes(a);
+        const nextCfg = createDefaultAnchorConfig(a.slot, nextRole);
+        let wrapper = a.anchorWrapper;
+        let rawInfo =
+          a.rawBounds && a.longestAxis
+            ? { longestAxis: a.longestAxis, rawBounds: a.rawBounds }
+            : undefined;
+
+        if (nextRole === 'weapon' && !wrapper) {
+          wrapper = new THREE.Group();
+          wrapper.name = `Anchor_${a.name}`;
+          if (!rawInfo) {
+            const pPos = a.object.position.clone();
+            const pRot = a.object.rotation.clone();
+            const pSc = a.object.scale.clone();
+            a.object.position.set(0, 0, 0);
+            a.object.rotation.set(0, 0, 0);
+            a.object.scale.setScalar(1);
+            rawInfo = computeRawBoundsInfo(a.object);
+            a.object.position.copy(pPos);
+            a.object.rotation.copy(pRot);
+            a.object.scale.copy(pSc);
+          }
+          if (a.object.parent) a.object.parent.remove(a.object);
+          wrapper.add(a.object);
+          wrapper.position.set(0, 1.0, 0);
+          st.importedGroup.add(wrapper);
+        } else if (nextRole !== 'weapon' && wrapper) {
+          if (a.object.parent === wrapper) wrapper.remove(a.object);
+          if (wrapper.parent) wrapper.parent.remove(wrapper);
+          wrapper = undefined;
+          a.object.scale.setScalar(a.baseScale * a.scaleMult);
+          a.object.position.set(0, 0, 0);
+          a.object.rotation.set(0, 0, 0);
+          st.importedGroup.add(a.object);
+        }
+
+        const updated: ImportedAssetItem = {
+          ...a,
+          role: nextRole,
+          anchorConfig: nextCfg,
+          anchorWrapper: wrapper,
+          longestAxis: rawInfo?.longestAxis,
+          rawBounds: rawInfo?.rawBounds,
+          transferredMeshes: undefined,
+          boundCharacterId: undefined,
+        };
+        if (nextRole === 'weapon') applyAnchorTransformToAsset(updated);
+        return updated;
+      })
+    );
+  };
+
+  const promotePreparedAssetsToStage = useCallback(() => {
+    const latestGarmentBySlot = new Map<ModularSlotId, string>();
+    let latestWeaponId: string | null = null;
+    importedAssets.forEach((a) => {
+      if (a.role === 'garment') latestGarmentBySlot.set(a.slot, a.id);
+      if (a.role === 'weapon') latestWeaponId = a.id;
+    });
+    setImportedAssets((prev) =>
+      prev.map((a) => ({
+        ...a,
+        sentToStage: true,
+        equippedInStage:
+          a.role === 'garment'
+            ? latestGarmentBySlot.get(a.slot) === a.id
+            : a.role === 'weapon'
+            ? latestWeaponId === a.id
+            : true,
+      }))
+    );
+    setMode(importedAssets.some((a) => a.bones.length > 0) ? 'rig' : 'assemble');
+  }, [importedAssets]);
+
+  const sendAllToStageAndGo = () => {
+    setUvPaintActive(false);
+    setWeightPaintActive(false);
+    resetWeightTestPose();
+    promotePreparedAssetsToStage();
+    onSwitchWorkspacePhase?.('stage');
+    setTimeout(() => frameSceneBounds(true), 50);
+    notify('Tudo pronto no Estúdio 3D! Agora você pode posar, trocar roupas e animar.');
+  };
+
+  // Safety guard: if user switches to Estúdio 3D via top navbar directly, never leave Stage empty!
+  useEffect(() => {
+    if (workspacePhase === 'stage') {
+      setUvPaintActive(false);
+      setWeightPaintActive(false);
+      if (importedAssets.length > 0 && !importedAssets.some((a) => a.sentToStage)) {
+        promotePreparedAssetsToStage();
+        setTimeout(() => frameSceneBounds(true), 50);
+      }
+    }
+  }, [workspacePhase, importedAssets, promotePreparedAssetsToStage, frameSceneBounds]);
+
+  const spawnModularTestPart = (slot: ModularSlotId, colorHex: string) => {
+    const st = threeRef.current;
+    if (!st) return;
+    const { mesh, label } = createModularGarmentMesh(slot, colorHex);
+    const grp = new THREE.Group();
+    grp.name = `Modular_${slot}`;
+    grp.add(mesh);
+    st.importedGroup.add(grp);
+    const posAttr = mesh.geometry.getAttribute('position');
+    const vertexCount = posAttr ? posAttr.count : 0;
+    const triCount = mesh.geometry.index
+      ? Math.round(mesh.geometry.index.count / 3)
+      : Math.round(vertexCount / 3);
+    const box = new THREE.Box3().setFromObject(grp);
+    const ctr = box.getCenter(new THREE.Vector3());
+    const rawInfo = computeRawBoundsInfo(grp);
+    const newId = `mod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setImportedAssets((prev) => [
+      ...prev,
+      {
+        id: newId,
+        name: label,
+        role: 'garment',
+        slot,
+        sentToStage: workspacePhaseRef.current === 'stage',
+        equippedInStage: true,
+        object: grp,
+        anchorConfig: createDefaultAnchorConfig(slot, 'garment'),
+        longestAxis: rawInfo.longestAxis,
+        rawBounds: rawInfo.rawBounds,
+        visible: true,
+        scaleMult: 1,
+        baseScale: 1,
+        boxMinY: box.min.y,
+        center: ctr,
+        bones: [],
+        restPose: {},
+        clips: [],
+        mixer: null,
+        skeletonHelper: null,
+        vertexCount,
+        triangleCount: triCount,
+      },
+    ]);
+    setSelectedAssetId(newId);
+    notify(`Peça modular "${label}" criada!`);
+  };
+
+  const spawnTestSwordAsset = () => {
+    const st = threeRef.current;
+    if (!st) return;
+    const grp = new THREE.Group();
+    grp.name = 'Espada_Teste';
+    const { mesh: blade } = createSculptPrimitiveMesh('blade', '#e2e8f0', 'arma');
+    blade.position.y = 0.25;
+    const guard = new THREE.Mesh(
+      new THREE.BoxGeometry(0.24, 0.04, 0.06),
+      new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.65, roughness: 0.3 })
+    );
+    guard.position.y = -0.22;
+    const hilt = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.025, 0.028, 0.24, 12),
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 })
+    );
+    hilt.position.y = -0.36;
+    grp.add(blade, guard, hilt);
+
+    const rawInfo = computeRawBoundsInfo(grp);
+    const wrapper = new THREE.Group();
+    wrapper.name = 'Anchor_Espada_Teste';
+    wrapper.add(grp);
+    wrapper.position.set(0, 1.0, 0);
+    st.importedGroup.add(wrapper);
+
+    const newId = `wpn_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newItem: ImportedAssetItem = {
+      id: newId,
+      name: 'Espada Teste',
+      role: 'weapon',
+      slot: 'arma',
+      sentToStage: workspacePhaseRef.current === 'stage',
+      equippedInStage: true,
+      visible: true,
+      scaleMult: 1,
+      baseScale: 0.72,
+      boxMinY: rawInfo.rawBounds.min[1],
+      center: new THREE.Vector3(...rawInfo.rawBounds.center),
+      object: grp,
+      anchorWrapper: wrapper,
+      anchorConfig: createDefaultAnchorConfig('arma', 'weapon'),
+      longestAxis: rawInfo.longestAxis,
+      rawBounds: rawInfo.rawBounds,
+      bones: [],
+      restPose: {},
+      clips: [],
+      mixer: null,
+      skeletonHelper: null,
+      vertexCount: 400,
+      triangleCount: 700,
+    };
+    applyAnchorTransformToAsset(newItem);
+    setImportedAssets((prev) => [...prev, newItem]);
+    setSelectedAssetId(newId);
+    setPrepSubTab('library');
+    setTimeout(() => frameSceneBounds(true), 40);
+    notify('Espada Teste criada! Ajuste Início / Meio / Fim e 180° direto no painel à direita.');
+  };
+
+  const pickQuickBendBoneIdx = (bones: { name: string }[], slot?: ModularSlotId): number => {
+    if (!bones.length) return 0;
+    const rx =
+      slot === 'pernas' || slot === 'botas'
+        ? /(leftupleg|thighl|leftleg|coxa)/i
+        : slot === 'cabeca' || slot === 'cabelo_topo' || slot === 'franja' || slot === 'cabelo_tras'
+        ? /(head|neck|cabeca)/i
+        : /(leftarm|upperarml|leftshoulder|braco)/i;
+    const found = bones.findIndex((b) => rx.test(b.name));
+    return found >= 0 ? found : 0;
+  };
+
+  const runAutoRigOnAsset = (
+    sel: ImportedAssetItem,
+    customMarkers?: MixamoMarkerSet
+  ): ImportedAssetItem | null => {
+    const st = threeRef.current;
+    if (!st) return null;
+
+    resetWeightTestPose();
+    // Clean any garments previously bound to the old character object before replacing it
+    const previouslyBoundGarments = importedAssets.filter(
+      (g) => g.boundCharacterId === sel.id && g.transferredMeshes && g.transferredMeshes.length > 0
+    );
+    previouslyBoundGarments.forEach((g) => cleanupTransferredMeshes(g));
+
+    sel.object.updateMatrixWorld(true);
+    const worldBox = new THREE.Box3();
+    sel.object.traverse((o: any) => {
+      if (
+        o.isMesh &&
+        !o.userData?.isRigGizmo &&
+        !o.userData?.isGameOutlineShell &&
+        !o.userData?.isTransferredGarment &&
+        o.visible
+      ) {
+        worldBox.expandByObject(o);
+      }
+    });
+    if (worldBox.isEmpty()) worldBox.setFromObject(sel.object);
+    const worldSize = worldBox.getSize(new THREE.Vector3());
+    const desiredH = worldSize.y > 0.35 ? worldSize.y : 1.85;
+
+    const markers = customMarkers || estimateMixamoMarkersFromObject(sel.object);
+    const autoRig = createArticulated3DRig('humanoid');
+    autoRig.propKatana.visible = false;
+    autoRig.propStaff.visible = false;
+    // Completely remove built-in robot mannequin geometry so only the user's mesh + bones exist
+    autoRig.mannequinMeshes.forEach((m) => {
+      if (m.parent) m.parent.remove(m);
+    });
+    autoRig.outlineMeshes.forEach((m) => {
+      if (m.parent) m.parent.remove(m);
+    });
+    autoRig.mannequinMeshes.length = 0;
+    autoRig.outlineMeshes.length = 0;
+
+    const skinnedGroup = bindStaticModelWithMixamoMarkers(
+      autoRig,
+      sel.object,
+      markers,
+      'organic',
+      { targetHeight: desiredH }
+    );
+
+    const container = new THREE.Group();
+    container.name = `AutoRig_${sel.name}`;
+    container.visible = true;
+    container.add(autoRig.root, skinnedGroup);
+
+    if (sel.skeletonHelper?.parent) sel.skeletonHelper.parent.remove(sel.skeletonHelper);
+    if (sel.object.parent) sel.object.parent.remove(sel.object);
+    st.importedGroup.add(container);
+
+    const bonesFound: { name: string; bone: THREE.Bone }[] = autoRig.jointList.map((j) => ({
+      name: j.bone.name || j.label,
+      bone: j.bone,
+    }));
+    const helper = new THREE.SkeletonHelper(container);
+    helper.userData.isRigGizmo = true;
+    st.importedGroup.add(helper);
+    const { boneGroups, boneLabels } = buildGLBSpatialBoneMeta(bonesFound, container);
+    const restPose = buildGLBRestPose(bonesFound);
+    const rawInfo = computeRawBoundsInfo(container);
+
+    const updatedItem: ImportedAssetItem = {
+      ...sel,
+      role: 'character',
+      visible: true,
+      object: container,
+      baseScale: 1,
+      scaleMult: 1,
+      longestAxis: rawInfo.longestAxis,
+      rawBounds: rawInfo.rawBounds,
+      bones: bonesFound,
+      boneGroups,
+      boneLabels,
+      skeletonHelper: helper,
+      restPose,
+      mixer: null,
+      clips: [],
+    };
+
+    // Re-transfer any garments previously bound to this character onto the new skeleton!
+    const reboundGarmentMap = new Map<string, THREE.SkinnedMesh[]>();
+    if (previouslyBoundGarments.length > 0) {
+      previouslyBoundGarments.forEach((g) => {
+        const sks = transferSkinWeightsFromCharacterRoot(
+          container,
+          g.object,
+          autoRig.skeleton,
+          g.slot,
+          g.name
+        );
+        if (sks.length > 0) {
+          sks.forEach((sk) => container.add(sk));
+          reboundGarmentMap.set(g.id, sks);
+        }
+      });
+    }
+
+    setImportedAssets((prev) =>
+      prev.map((a) => {
+        if (a.id === sel.id) return updatedItem;
+        if (a.boundCharacterId === sel.id) {
+          const sks = reboundGarmentMap.get(a.id);
+          return sks
+            ? { ...a, transferredMeshes: sks, boundCharacterId: sel.id }
+            : { ...a, transferredMeshes: undefined, boundCharacterId: undefined };
+        }
+        return a;
+      })
+    );
+    setRigMarkersActive(false);
+    setShowGlbSkeleton(true);
+    setSelectedGlbBoneName(pickBestInitialGLBBone(bonesFound));
+    setSelectedWeightBoneIdx(pickQuickBendBoneIdx(bonesFound));
+    return updatedItem;
+  };
+
+  const handleAutoRigSelectedCharacter = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel) return;
+    const res = runAutoRigOnAsset(sel);
+    if (res) {
+      notify(
+        `⚡ Auto-Rig pronto em "${sel.name}" (${res.bones.length} ossos)! Mova o controle "Testar Movimento" para ver dobrando.`
+      );
+    }
+  };
+
+  const handleAutoRigTargetCharacter = () => {
+    if (!activeTargetChar) return;
+    const res = runAutoRigOnAsset(activeTargetChar);
+    if (res) {
+      notify(
+        `⚡ Ossos criados em "${activeTargetChar.name}" (${res.bones.length} ossos)! Agora clique em Encaixar e Vestir.`
+      );
+    }
+  };
+
+  const handleStripBonesFromSelected = () => {
+    const st = threeRef.current;
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!st || !sel) return;
+    resetWeightTestPose();
+    cleanupTransferredMeshes(sel);
+    // Safely unbind any garments attached to this character so they don't vanish
+    importedAssets.forEach((g) => {
+      if (g.boundCharacterId === sel.id) cleanupTransferredMeshes(g);
+    });
+    if (sel.skeletonHelper?.parent) sel.skeletonHelper.parent.remove(sel.skeletonHelper);
+
+    const cleanStatic = bakeAndStripExistingSkeleton(sel.object);
+    if (sel.object.parent) sel.object.parent.remove(sel.object);
+    st.importedGroup.add(cleanStatic);
+
+    const rawInfo = computeRawBoundsInfo(cleanStatic);
+    const box = new THREE.Box3().setFromObject(cleanStatic);
+    const ctr = box.getCenter(new THREE.Vector3());
+
+    setImportedAssets((prev) =>
+      prev.map((a) => {
+        if (a.id === sel.id) {
+          return {
+            ...a,
+            visible: true,
+            object: cleanStatic,
+            baseScale: cleanStatic.scale.x || 1,
+            scaleMult: 1,
+            boxMinY: box.min.y,
+            center: ctr,
+            longestAxis: rawInfo.longestAxis,
+            rawBounds: rawInfo.rawBounds,
+            bones: [],
+            boneGroups: {},
+            boneLabels: {},
+            skeletonHelper: null,
+            restPose: {},
+            clips: [],
+            mixer: null,
+            transferredMeshes: undefined,
+            boundCharacterId: undefined,
+          };
+        }
+        if (a.boundCharacterId === sel.id) {
+          return { ...a, transferredMeshes: undefined, boundCharacterId: undefined };
+        }
+        return a;
+      })
+    );
+    setRigMarkersActive(false);
+    setWeightPaintActive(false);
+    notify(
+      `Ossos removidos de "${sel.name}"! Malha limpa pronta para Auto-Rig, Rig Manual ou para vestir como Roupa.`
+    );
+  };
+
+  const handleToggleRigMarkersMode = (activeOn: boolean) => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!activeOn || !sel || sel.role !== 'character') {
+      setRigMarkersActive(false);
+      return;
+    }
+    const est = estimateMixamoMarkersFromObject(sel.object);
+    setRigMarkers(est);
+    setSelectedRigMarkerKey('chin');
+    setRigMarkersActive(true);
+    notify(
+      'Pinos do Rig Manual ativados! Clique nos pontos coloridos e arraste as setas até as juntas.'
+    );
+  };
+
+  const handleResetRigMarkersAuto = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel) return;
+    setRigMarkers(estimateMixamoMarkersFromObject(sel.object));
+    notify('Pinos realinhados automaticamente na malha.');
+  };
+
+  const handleApplyManualMarkersRig = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel || !rigMarkers) return;
+    const res = runAutoRigOnAsset(sel, rigMarkers);
+    if (res) {
+      notify(
+        `✓ Esqueleto criado pelos seus pinos em "${sel.name}" (${res.bones.length} ossos)!`
+      );
+    }
+  };
+
+  const handleAutoFitGarmentToCharacter = () => {
+    const st = threeRef.current;
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!st || !sel || sel.role !== 'garment') return;
+    if (sel.transferredMeshes && sel.transferredMeshes.length > 0) {
+      notify('Solte os pesos da peça antes de reposicionar.');
+      return;
+    }
+
+    const targetCharObj = activeTargetChar ? activeTargetChar.object : st.rig.root;
+    const charName = activeTargetChar ? activeTargetChar.name : 'Manequim Guia';
+    targetCharObj.updateMatrixWorld(true);
+    const charBox = new THREE.Box3();
+    targetCharObj.traverse((o: any) => {
+      if (
+        o.isMesh &&
+        !o.userData?.isRigGizmo &&
+        !o.userData?.isGameOutlineShell &&
+        !o.userData?.isTransferredGarment &&
+        o.visible !== false
+      ) {
+        // Check ancestor visibility (skip hidden propKatana/propStaff)
+        let cur: THREE.Object3D | null = o;
+        let visOk = true;
+        while (cur && cur !== targetCharObj) {
+          if (!cur.visible) {
+            visOk = false;
+            break;
+          }
+          cur = cur.parent;
+        }
+        if (visOk) charBox.expandByObject(o);
+      }
+    });
+    if (charBox.isEmpty()) charBox.setFromObject(targetCharObj);
+    const charSize = charBox.getSize(new THREE.Vector3());
+    const charCenter = charBox.getCenter(new THREE.Vector3());
+    const charH = Math.max(0.4, charSize.y);
+    const charMinY = charBox.min.y;
+
+    sel.object.updateMatrixWorld(true);
+    const gBox = new THREE.Box3().setFromObject(sel.object);
+    const gSize = gBox.getSize(new THREE.Vector3());
+    const gH = Math.max(0.05, gSize.y);
+
+    const isLongCoat =
+      gH > charH * 0.45 ||
+      /(coat|trench|casaco|robe|dress|vestido|full)/i.test(sel.name);
+
+    let desiredH = charH * 0.36;
+    let alignMode: 'top' | 'bottom' | 'center' = 'top';
+    let targetY = charMinY + charH * 0.79;
+    let targetZ = charCenter.z;
+
+    if (sel.slot === 'torso') {
+      desiredH = isLongCoat ? charH * 0.64 : charH * 0.35;
+      targetY = charMinY + charH * 0.79;
+      alignMode = 'top';
+    } else if (sel.slot === 'pernas') {
+      desiredH = charH * 0.48;
+      targetY = charMinY + charH * 0.54;
+      alignMode = 'top';
+    } else if (sel.slot === 'botas') {
+      desiredH = charH * 0.19;
+      targetY = charMinY;
+      alignMode = 'bottom';
+    } else if (sel.slot === 'capa' || sel.slot === 'costas') {
+      desiredH = charH * 0.6;
+      targetY = charMinY + charH * 0.78;
+      targetZ = charCenter.z - charSize.z * 0.18;
+      alignMode = 'top';
+    } else if (
+      sel.slot === 'cabeca' ||
+      sel.slot === 'cabelo_topo' ||
+      sel.slot === 'franja' ||
+      sel.slot === 'cabelo_tras' ||
+      sel.slot === 'olhos' ||
+      sel.slot === 'orelhas' ||
+      sel.slot === 'sobrancelhas' ||
+      sel.slot === 'boca'
+    ) {
+      desiredH = charH * 0.18;
+      targetY = charMinY + charH * 0.89;
+      alignMode = 'center';
+    } else if (sel.slot === 'luvas') {
+      desiredH = charH * 0.16;
+      targetY = charMinY + charH * 0.54;
+      alignMode = 'center';
+    } else if (sel.slot === 'corpo') {
+      desiredH = charH;
+      targetY = charMinY;
+      alignMode = 'bottom';
+    }
+
+    const factor = desiredH / gH;
+    const nextScale = sel.object.scale.x * factor;
+    sel.object.scale.setScalar(nextScale);
+    sel.object.updateMatrixWorld(true);
+
+    const newBox = new THREE.Box3().setFromObject(sel.object);
+    const newCenter = newBox.getCenter(new THREE.Vector3());
+    const dx = charCenter.x - newCenter.x;
+    const dz = targetZ - newCenter.z;
+    const dy =
+      alignMode === 'top'
+        ? targetY - newBox.max.y
+        : alignMode === 'bottom'
+        ? targetY - newBox.min.y
+        : targetY - newCenter.y;
+
+    sel.object.position.x += dx;
+    sel.object.position.y += dy;
+    sel.object.position.z += dz;
+    sel.object.updateMatrixWorld(true);
+
+    const nextMult = Number((nextScale / (sel.baseScale || 1)).toFixed(2));
+    setImportedAssets((prev) =>
+      prev.map((a) => (a.id === sel.id ? { ...a, scaleMult: nextMult } : a))
+    );
+    notify(
+      `🧲 "${sel.name}" encaixada em "${charName}"! Ajuste fino com Mover/Escala se precisar e clique em Vestir.`
+    );
+  };
+
+  const handleUnbindGarmentWeights = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel) return;
+    cleanupTransferredMeshes(sel);
+    setImportedAssets((prev) =>
+      prev.map((a) =>
+        a.id === sel.id
+          ? { ...a, transferredMeshes: undefined, boundCharacterId: undefined }
+          : a
+      )
+    );
+    setWeightPaintActive(false);
+    notify(`Pesos removidos de "${sel.name}" — agora você pode mover ou escalar a peça livremente.`);
+  };
+
+  const transferWeightsWithChar = (
+    sel: ImportedAssetItem,
+    charGlb: ImportedAssetItem | null
+  ) => {
+    const st = threeRef.current;
+    if (!st) return;
+
+    cleanupTransferredMeshes(sel);
+    let skMeshes: THREE.SkinnedMesh[] = [];
+    let boundId: string | null = null;
+
+    if (charGlb && charGlb.bones.length > 0) {
+      const saved = captureGLBBonesEuler(charGlb);
+      restoreGLBRestPose(charGlb);
+
+      let targetSkel: THREE.Skeleton | null = null;
+      charGlb.object.traverse((o: any) => {
+        if (!targetSkel && o.isSkinnedMesh && o.skeleton) targetSkel = o.skeleton;
+      });
+      if (!targetSkel) {
+        const boneInverses = charGlb.bones.map((b) => {
+          b.bone.updateMatrixWorld(true);
+          return b.bone.matrixWorld.clone().invert();
+        });
+        targetSkel = new THREE.Skeleton(
+          charGlb.bones.map((b) => b.bone),
+          boneInverses
+        );
+      }
+
+      skMeshes = transferSkinWeightsFromCharacterRoot(
+        charGlb.object,
+        sel.object,
+        targetSkel,
+        sel.slot,
+        sel.name
+      );
+      if (skMeshes.length === 0) {
+        applyGLBPoseEuler(charGlb, saved.glbBones, saved.glbPositions);
+        notify('O personagem selecionado não tem malha com pesos para copiar.');
+        return;
+      }
+      skMeshes.forEach((sk) => charGlb.object.add(sk));
+      applyGLBPoseEuler(charGlb, saved.glbBones, saved.glbPositions);
+      boundId = charGlb.id;
+    } else {
+      const boundGroup = bindStaticModelToRig3D(st.rig, sel.object, 'organic', {
+        preserveWorldTransform: true,
+        filterSlot: sel.slot,
+      });
+      boundGroup.traverse((o: any) => {
+        if (o.isSkinnedMesh) {
+          o.userData.isTransferredGarment = true;
+          skMeshes.push(o as THREE.SkinnedMesh);
+        }
+      });
+      skMeshes.forEach((sk) => st.rig.root.add(sk));
+      boundId = '__mannequin__';
+    }
+
+    if (skMeshes.length === 0) {
+      notify('Não foi possível transferir os pesos para esta peça.');
+      return;
+    }
+
+    const nextBendIdx =
+      charGlb && charGlb.bones.length > 0
+        ? pickQuickBendBoneIdx(charGlb.bones, sel.slot)
+        : pickQuickBendBoneIdx(st.rig.jointList.map((j) => ({ name: j.bone.name })), sel.slot);
+
+    if (!charGlb) {
+      setUseMannequinFallbackInPrep(true);
+      setShowMannequinMesh(true);
+    }
+    setImportedAssets((prev) =>
+      prev.map((a) =>
+        a.id === sel.id
+          ? {
+              ...a,
+              visible: true,
+              transferredMeshes: skMeshes,
+              boundCharacterId: boundId,
+            }
+          : a
+      )
+    );
+    setSelectedWeightBoneIdx(nextBendIdx);
+    setWeightTestBendDeg(0);
+    notify(
+      `👕 "${sel.name}" vestida em "${charGlb ? charGlb.name : 'Manequim Guia'}"! Arraste "Testar Roupa" para ver dobrando junto!`
+    );
+  };
+
+  const handleAutoTransferWeights = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel || sel.role !== 'garment') {
+      notify('Selecione uma Roupa primeiro.');
+      return;
+    }
+    if (activeTargetChar && activeTargetChar.bones.length === 0) {
+      notify(
+        `"${activeTargetChar.name}" ainda não tem ossos! Use "2. Rigar Boneco + Vestir Roupa" primeiro.`
+      );
+      return;
+    }
+    transferWeightsWithChar(sel, activeWeightCharGlb);
+  };
+
+  const handleAutoRigCharacterAndFitWear = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel || sel.role !== 'garment') return;
+    let charItem = activeWeightCharGlb;
+    if (!charItem && activeTargetChar && activeTargetChar.bones.length === 0) {
+      charItem = runAutoRigOnAsset(activeTargetChar);
+    }
+    if (!charItem) {
+      notify('Não foi possível criar o esqueleto no personagem.');
+      return;
+    }
+    transferWeightsWithChar(sel, charItem);
+  };
+
+  const resetWeightTestPose = () => {
+    if (weightBendPrevRef.current) {
+      weightBendPrevRef.current.bone.quaternion.copy(weightBendPrevRef.current.quat);
+      weightBendPrevRef.current.bone.updateMatrixWorld(true);
+      weightBendPrevRef.current = null;
+    }
+    setWeightTestBendDeg(0);
+  };
+
+  const selectedAssetObj = importedAssets.find((a) => a.id === selectedAssetId) || null;
+  const weightBonesList: { index: number; name: string; label: string }[] = (() => {
+    if (!selectedAssetObj) return [];
+    let skelBones: THREE.Bone[] | null = null;
+    if (selectedAssetObj.transferredMeshes && selectedAssetObj.transferredMeshes[0]?.skeleton) {
+      skelBones = selectedAssetObj.transferredMeshes[0].skeleton.bones;
+    } else {
+      selectedAssetObj.object.traverse((o: any) => {
+        if (!skelBones && o.isSkinnedMesh && o.skeleton) skelBones = o.skeleton.bones;
+      });
+    }
+    if (!skelBones) return [];
+    return skelBones.map((b, index) => ({
+      index,
+      name: b.name || `Osso_${index}`,
+      label:
+        selectedAssetObj.boneLabels?.[b.name] ||
+        activeWeightCharGlb?.boneLabels?.[b.name] ||
+        b.name ||
+        `Osso ${index}`,
+    }));
+  })();
+
+  const applyWeightTestBend = (deg: number) => {
+    const targetInfo = weightBonesList[selectedWeightBoneIdx];
+    if (!targetInfo || !selectedAssetObj) {
+      setWeightTestBendDeg(deg);
+      return;
+    }
+    let skelBones: THREE.Bone[] | null = null;
+    if (selectedAssetObj.transferredMeshes && selectedAssetObj.transferredMeshes[0]?.skeleton) {
+      skelBones = selectedAssetObj.transferredMeshes[0].skeleton.bones;
+    } else {
+      selectedAssetObj.object.traverse((o: any) => {
+        if (!skelBones && o.isSkinnedMesh && o.skeleton) skelBones = o.skeleton.bones;
+      });
+    }
+    const bone = skelBones?.[selectedWeightBoneIdx];
+    if (!bone) return;
+
+    if (!weightBendPrevRef.current || weightBendPrevRef.current.bone !== bone) {
+      if (weightBendPrevRef.current) {
+        weightBendPrevRef.current.bone.quaternion.copy(weightBendPrevRef.current.quat);
+      }
+      weightBendPrevRef.current = { bone, quat: bone.quaternion.clone() };
+    }
+    const baseQuat = weightBendPrevRef.current.quat;
+    const isArm = /(arm|shoulder|clavicle|brac|ombro|mao|hand)/i.test(bone.name);
+    const axis = isArm ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(1, 0, 0);
+    const delta = new THREE.Quaternion().setFromAxisAngle(axis, THREE.MathUtils.degToRad(deg));
+    bone.quaternion.copy(baseQuat).multiply(delta);
+    bone.updateMatrixWorld(true);
+    setWeightTestBendDeg(deg);
+  };
+
+  const handleUndoUvPaint = () => {
+    const stroke = uvPaintUndoRef.current.pop();
+    if (!stroke) return;
+    stroke.forEach((s) => {
+      const ctx = s.canvas.getContext('2d');
+      if (ctx) {
+        ctx.putImageData(s.data, 0, 0);
+        s.tex.needsUpdate = true;
+      }
+    });
+    setUvPaintUndoCount(uvPaintUndoRef.current.length);
+  };
+
+  const handleDownloadAssetTexture = () => {
+    const sel = importedAssets.find((a) => a.id === selectedAssetId);
+    if (!sel) {
+      notify('Selecione um modelo primeiro.');
+      return;
+    }
+    let paintedMesh: THREE.Mesh | null = null;
+    const roots =
+      sel.transferredMeshes && sel.transferredMeshes.length > 0
+        ? sel.transferredMeshes
+        : [sel.object];
+    for (const r of roots) {
+      r.traverse((o: any) => {
+        if (!paintedMesh && o.isMesh && o.userData?._paintCanvas) {
+          paintedMesh = o as THREE.Mesh;
+        }
+      });
+    }
+    if (!paintedMesh || !downloadMeshTexturePNG(paintedMesh, `${sel.name}_textura.png`)) {
+      notify('Pinte algo no modelo antes de baixar a textura .PNG.');
+      return;
+    }
+    notify(`Textura "${sel.name}_textura.png" salva!`);
+  };
+
+  const anchorBonesOptions: { id: string; label: string }[] = [
+    { id: 'handR', label: 'Mão Direita (Auto)' },
+    { id: 'handL', label: 'Mão Esquerda (Auto)' },
+    { id: 'head', label: 'Cabeça (Auto)' },
+    { id: 'chest', label: 'Peito / Costas (Auto)' },
+    ...(activeWeightCharGlb
+      ? activeWeightCharGlb.bones.map((b) => ({
+          id: b.name,
+          label: activeWeightCharGlb.boneLabels?.[b.name] || b.name,
+        }))
+      : []),
+  ];
 
   const attachObjectToRigBone = (label: string, obj: THREE.Object3D, boneKey: string) => {
     const st = threeRef.current;
@@ -2175,6 +4102,7 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     const prevGhost = st.ghostGroup.visible;
     const prevTrans = st.transform.getHelper().visible;
     const prevHandles = st.glbBoneHandlesGroup.visible;
+    const prevRigPins = st.rigPinHandlesGroup.visible;
     const prevGlbIk = st.glbIkHandle.visible;
     const prevIK = Object.values(st.ikHandles).map((m) => m.visible);
     const prevHelpers = importedAssets.map((a) => a.skeletonHelper?.visible ?? false);
@@ -2185,6 +4113,7 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     st.ghostGroup.visible = false;
     st.transform.getHelper().visible = false;
     st.glbBoneHandlesGroup.visible = false;
+    st.rigPinHandlesGroup.visible = false;
     st.glbIkHandle.visible = false;
     Object.values(st.ikHandles).forEach((m) => (m.visible = false));
     importedAssets.forEach((a) => {
@@ -2200,6 +4129,7 @@ export const Studio3D: React.FC<Studio3DProps> = ({
     st.ghostGroup.visible = prevGhost;
     st.transform.getHelper().visible = prevTrans;
     st.glbBoneHandlesGroup.visible = prevHandles;
+    st.rigPinHandlesGroup.visible = prevRigPins;
     st.glbIkHandle.visible = prevGlbIk;
     Object.values(st.ikHandles).forEach((m, i) => (m.visible = prevIK[i]));
     importedAssets.forEach((a, i) => {
@@ -2309,10 +4239,14 @@ export const Studio3D: React.FC<Studio3DProps> = ({
         importedAssets: importedAssets.map((a) => ({
           id: a.id,
           name: a.name,
+          role: a.role,
           slot: a.slot,
+          sentToStage: a.sentToStage,
+          equippedInStage: a.equippedInStage,
           visible: a.visible,
           scaleMult: a.scaleMult,
           baseScale: a.baseScale,
+          anchorConfig: a.anchorConfig,
           position: [a.object.position.x, a.object.position.y, a.object.position.z],
           rotation: [a.object.rotation.x, a.object.rotation.y, a.object.rotation.z],
           scale: [a.object.scale.x, a.object.scale.y, a.object.scale.z],
@@ -2351,9 +4285,11 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       if (!data || !st) return;
       st.transform.detach();
       importedAssetsRef.current.forEach((a) => {
-        st.importedGroup.remove(a.object);
+        cleanupTransferredMeshes(a);
+        const rootNode = a.anchorWrapper || a.object;
+        if (rootNode.parent) rootNode.parent.remove(rootNode);
         if (a.skeletonHelper) {
-          st.importedGroup.remove(a.skeletonHelper);
+          if (a.skeletonHelper.parent) a.skeletonHelper.parent.remove(a.skeletonHelper);
           a.skeletonHelper.dispose();
         }
       });
@@ -2365,6 +4301,7 @@ export const Studio3D: React.FC<Studio3DProps> = ({
         st.rigGroup.remove(st.rig.root);
         st.rig = createArticulated3DRig(nextArch);
         st.rigGroup.add(st.rig.root);
+        rebuildRigPinHandles(st.rig, selectedJointIdRef.current);
         setRigArchetype(nextArch);
       }
 
@@ -2418,11 +4355,27 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               }
               if (o.isBone) bonesFound.push({ name: o.name || `Osso_${bonesFound.length + 1}`, bone: o });
             });
+            const slot: ModularSlotId = sa.slot || 'torso';
+            const role: AssetRole3D = sa.role || guessAssetRole(sa.name || '', bonesFound.length, slot);
+            const anchorConfig: WeaponAnchorConfig =
+              sa.anchorConfig || createDefaultAnchorConfig(slot, role);
+            const rawInfo = computeRawBoundsInfo(obj);
+
             if (Array.isArray(sa.position)) obj.position.set(sa.position[0], sa.position[1], sa.position[2]);
             if (Array.isArray(sa.rotation)) obj.rotation.set(sa.rotation[0], sa.rotation[1], sa.rotation[2]);
             if (Array.isArray(sa.scale)) obj.scale.set(sa.scale[0], sa.scale[1], sa.scale[2]);
             obj.visible = sa.visible !== false;
-            st.importedGroup.add(obj);
+
+            let anchorWrapper: THREE.Group | undefined;
+            if (role === 'weapon') {
+              anchorWrapper = new THREE.Group();
+              anchorWrapper.name = `Anchor_${sa.name}`;
+              anchorWrapper.add(obj);
+              st.importedGroup.add(anchorWrapper);
+            } else {
+              st.importedGroup.add(obj);
+            }
+
             const helper = bonesFound.length > 0 ? new THREE.SkeletonHelper(obj) : null;
             if (helper) {
               helper.userData.isRigGizmo = true;
@@ -2433,16 +4386,23 @@ export const Studio3D: React.FC<Studio3DProps> = ({
             if (mixer && clips[0]) mixer.clipAction(clips[0]).play();
             const box = new THREE.Box3().setFromObject(obj);
             const { boneGroups, boneLabels } = buildGLBSpatialBoneMeta(bonesFound, obj);
-            restoredAssets.push({
+            const restored: ImportedAssetItem = {
               id: sa.id || `imp_${Date.now()}`,
               name: sa.name,
-              slot: sa.slot || 'torso',
+              role,
+              slot,
+              sentToStage: sa.sentToStage ?? true,
+              equippedInStage: sa.equippedInStage ?? true,
               visible: sa.visible !== false,
               scaleMult: sa.scaleMult ?? 1,
               baseScale: sa.baseScale ?? 1,
               boxMinY: box.min.y,
               center: box.getCenter(new THREE.Vector3()),
               object: obj,
+              anchorWrapper,
+              anchorConfig,
+              longestAxis: rawInfo.longestAxis,
+              rawBounds: rawInfo.rawBounds,
               bones: bonesFound,
               boneGroups,
               boneLabels,
@@ -2453,7 +4413,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               rawGlbBase64: sa.rawGlbBase64,
               vertexCount: rigInfo.vertexCount,
               triangleCount: rigInfo.triangleCount,
-            });
+            };
+            if (role === 'weapon') applyAnchorTransformToAsset(restored);
+            restoredAssets.push(restored);
           } catch {
             // skip invalid GLB
           }
@@ -2704,81 +4666,313 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       ? refOverlay.frames[Math.min(refOverlay.frames.length - 1, Math.max(0, currentFrame))]
       : refOverlay.src;
 
-  const inspectorPanel = (
-    <div className="flex h-full flex-col overflow-y-auto p-3.5 space-y-3">
-      {/* 4 Clean Focused Pipeline Tabs */}
-      <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#12141a] p-1">
-        {([
-          ['assemble', '1. Modelo .GLB'],
-          ['rig', '2. Posar & Animar'],
-          ['look', '3. Visual & Ref.'],
-          ['vfx', '4. VFX & Godot'],
-        ] as [ViewerMode, string][]).map(([mId, lbl]) => (
-          <button
-            key={mId}
-            onClick={() => setMode(mId)}
-            className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
-              mode === mId ? 'bg-[#4f8ff7] text-white' : 'text-slate-300 hover:bg-white/5'
-            }`}
-          >
-            {lbl}
-          </button>
-        ))}
-      </div>
-
-      {mode === 'assemble' && (
-        <AssemblePanel
+  const inspectorPanel =
+    workspacePhase === 'prep' ? (
+      <div className="flex h-full flex-col overflow-y-auto p-3.5 space-y-3">
+        <Prep3DPanel
+          subTab={prepSubTab}
+          onChangeSubTab={(st) => {
+            if (st !== 'weights') setWeightPaintActive(false);
+            if (st !== 'texture') setUvPaintActive(false);
+            setPrepSubTab(st);
+          }}
           importedAssets={importedAssets}
           selectedAssetId={selectedAssetId}
           onSelectAsset={(id) => {
             setSelectedAssetId(id);
+            resetWeightTestPose();
             const found = importedAssets.find((a) => a.id === id);
-            if (found?.bones[0]) setSelectedGlbBoneName(found.bones[0].name);
+            if (found?.bones[0]) setSelectedGlbBoneName(pickBestInitialGLBBone(found.bones));
           }}
-          assetTransformMode={assetTransformMode}
-          onChangeTransformMode={setAssetTransformMode}
-          preserveBlenderScale={preserveBlenderScale}
-          onTogglePreserveBlenderScale={setPreserveBlenderScale}
-          showMannequinMesh={showMannequinMesh}
-          onToggleMannequinMesh={() => setShowMannequinMesh((v) => !v)}
-          showGlbSkeleton={showGlbSkeleton}
-          onToggleGlbSkeleton={() => setShowGlbSkeleton((v) => !v)}
-          customSlots={customSlots}
           onImportGLBClick={() => glbInputRef.current?.click()}
-          onToggleAssetVisible={(id) =>
+          onSpawnModularTestPart={spawnModularTestPart}
+          onSpawnTestSword={spawnTestSwordAsset}
+          onRemoveAsset={removeImportedAsset}
+          onUpdateAssetRole={updateAssetRoleAndWrap}
+          onUpdateAssetSlot={(id, slot) =>
             setImportedAssets((prev) =>
               prev.map((a) => {
                 if (a.id !== id) return a;
-                a.object.visible = !a.visible;
-                return { ...a, visible: !a.visible };
+                a.object.traverse((o: any) => {
+                  if (o.isMesh) o.userData.modularSlot = slot;
+                });
+                a.transferredMeshes?.forEach((sk) => {
+                  sk.userData.modularSlot = slot;
+                });
+                return { ...a, slot };
               })
             )
           }
-          onUpdateAssetSlot={(id, slot) =>
-            setImportedAssets((prev) => prev.map((a) => (a.id === id ? { ...a, slot } : a)))
-          }
+          onSendAllToStageAndGo={sendAllToStageAndGo}
+          assetTransformMode={assetTransformMode}
+          onChangeTransformMode={setAssetTransformMode}
           onUpdateAssetScaleMult={(id, mult) =>
             setImportedAssets((prev) =>
               prev.map((a) => {
                 if (a.id !== id) return a;
-                a.object.scale.setScalar(a.baseScale * mult);
-                return { ...a, scaleMult: mult };
+                const updated = { ...a, scaleMult: mult };
+                if (a.role === 'weapon' && a.anchorWrapper) applyAnchorTransformToAsset(updated);
+                else a.object.scale.setScalar(a.baseScale * mult);
+                return updated;
               })
             )
           }
           onResetAssetTransform={(id) => {
             const found = importedAssets.find((a) => a.id === id);
             if (!found) return;
-            found.object.position.set(0, 0, 0);
-            found.object.rotation.set(0, 0, 0);
-            found.object.scale.setScalar(found.baseScale);
-            setImportedAssets((prev) => prev.map((a) => (a.id === id ? { ...a, scaleMult: 1 } : a)));
+            if (found.role === 'weapon' && found.anchorWrapper) {
+              const defaultCfg = createDefaultAnchorConfig(found.slot, 'weapon');
+              const updated: ImportedAssetItem = {
+                ...found,
+                scaleMult: 1,
+                anchorConfig: defaultCfg,
+              };
+              found.anchorWrapper.position.set(0, 1.0, 0);
+              found.anchorWrapper.rotation.set(0, 0, 0);
+              applyAnchorTransformToAsset(updated);
+              setImportedAssets((prev) => prev.map((a) => (a.id === id ? updated : a)));
+            } else {
+              found.object.position.set(0, 0, 0);
+              found.object.rotation.set(0, 0, 0);
+              found.object.scale.setScalar(found.baseScale);
+              setImportedAssets((prev) =>
+                prev.map((a) => (a.id === id ? { ...a, scaleMult: 1 } : a))
+              );
+            }
           }}
-          onRemoveAsset={removeImportedAsset}
-          onClearAllAssets={clearAllImportedAssets}
+          preserveBlenderScale={preserveBlenderScale}
+          onTogglePreserveBlenderScale={setPreserveBlenderScale}
+          showGuideCharInPrep={showGuideCharInPrep}
+          onToggleShowGuideCharInPrep={setShowGuideCharInPrep}
+          useMannequinFallbackInPrep={useMannequinFallbackInPrep}
+          onToggleUseMannequinFallbackInPrep={setUseMannequinFallbackInPrep}
           onFrameScene={() => frameSceneBounds(false)}
+          uvPaintActive={uvPaintActive}
+          onToggleUvPaintActive={(v) => {
+            setUvPaintActive(v);
+            if (v) setWeightPaintActive(false);
+          }}
+          uvPaintColor={uvPaintColor}
+          onChangeUvPaintColor={setUvPaintColor}
+          uvPaintRadius={uvPaintRadius}
+          onChangeUvPaintRadius={setUvPaintRadius}
+          uvPaintOpacity={uvPaintOpacity}
+          onChangeUvPaintOpacity={setUvPaintOpacity}
+          uvPaintPattern={uvPaintPattern}
+          onChangeUvPaintPattern={setUvPaintPattern}
+          uvPaintSymmetry={uvPaintSymmetry}
+          onToggleUvPaintSymmetry={setUvPaintSymmetry}
+          uvPaintUndoCount={uvPaintUndoCount}
+          onUndoUvPaint={handleUndoUvPaint}
+          onDownloadAssetTexture={handleDownloadAssetTexture}
+          activeTargetCharName={activeTargetChar ? activeTargetChar.name : null}
+          activeTargetCharHasBones={Boolean(activeTargetChar && activeTargetChar.bones.length > 0)}
+          onAutoRigSelectedCharacter={handleAutoRigSelectedCharacter}
+          onAutoRigTargetCharacter={handleAutoRigTargetCharacter}
+          onStripBonesFromSelected={handleStripBonesFromSelected}
+          rigMarkersActive={rigMarkersActive}
+          onToggleRigMarkersMode={handleToggleRigMarkersMode}
+          selectedRigMarkerKey={selectedRigMarkerKey}
+          onSelectRigMarkerKey={setSelectedRigMarkerKey}
+          rigMarkerSymmetry={rigMarkerSymmetry}
+          onToggleRigMarkerSymmetry={setRigMarkerSymmetry}
+          onResetRigMarkersAuto={handleResetRigMarkersAuto}
+          onApplyManualMarkersRig={handleApplyManualMarkersRig}
+          onAutoFitGarmentToCharacter={handleAutoFitGarmentToCharacter}
+          onAutoTransferWeights={handleAutoTransferWeights}
+          onAutoRigCharacterAndFitWear={handleAutoRigCharacterAndFitWear}
+          onUnbindGarmentWeights={handleUnbindGarmentWeights}
+          weightPaintActive={weightPaintActive}
+          onToggleWeightPaintActive={(v) => {
+            setWeightPaintActive(v);
+            if (v) setUvPaintActive(false);
+          }}
+          weightPaintMode={weightPaintMode}
+          onChangeWeightPaintMode={setWeightPaintMode}
+          weightPaintRadius={weightPaintRadius}
+          onChangeWeightPaintRadius={setWeightPaintRadius}
+          weightPaintStrength={weightPaintStrength}
+          onChangeWeightPaintStrength={setWeightPaintStrength}
+          weightPaintSymmetry={weightPaintSymmetry}
+          onToggleWeightPaintSymmetry={setWeightPaintSymmetry}
+          weightBones={weightBonesList}
+          selectedWeightBoneIdx={selectedWeightBoneIdx}
+          onSelectWeightBoneIdx={(idx) => {
+            resetWeightTestPose();
+            setSelectedWeightBoneIdx(idx);
+          }}
+          weightTestBendDeg={weightTestBendDeg}
+          onChangeWeightTestBendDeg={applyWeightTestBend}
+          onResetWeightTestPose={resetWeightTestPose}
+          anchorBones={anchorBonesOptions}
+          onUpdateAnchorConfig={(id, patch) =>
+            setImportedAssets((prev) =>
+              prev.map((a) => {
+                if (a.id !== id) return a;
+                const nextCfg = { ...a.anchorConfig, ...patch };
+                const updated = { ...a, anchorConfig: nextCfg };
+                if (a.role === 'weapon') applyAnchorTransformToAsset(updated);
+                return updated;
+              })
+            )
+          }
+          onApplyAnchorPreset={(id, preset) =>
+            setImportedAssets((prev) =>
+              prev.map((a) => {
+                if (a.id !== id) return a;
+                const nextCfg = { ...a.anchorConfig, preset };
+                const updated = { ...a, anchorConfig: nextCfg };
+                if (a.role === 'weapon') applyAnchorTransformToAsset(updated);
+                return updated;
+              })
+            )
+          }
+          onRotateAnchor90={(id, axis) =>
+            setImportedAssets((prev) =>
+              prev.map((a) => {
+                if (a.id !== id) return a;
+                const nextRot: [number, number, number] = [
+                  a.anchorConfig.rotDeg[0],
+                  a.anchorConfig.rotDeg[1],
+                  a.anchorConfig.rotDeg[2],
+                ];
+                const idx = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+                nextRot[idx] = (nextRot[idx] + 90) % 360;
+                const nextCfg = { ...a.anchorConfig, rotDeg: nextRot };
+                const updated = { ...a, anchorConfig: nextCfg };
+                if (a.role === 'weapon') applyAnchorTransformToAsset(updated);
+                return updated;
+              })
+            )
+          }
+          previewMountedAnchor={previewMountedAnchor}
+          onTogglePreviewMountedAnchor={setPreviewMountedAnchor}
         />
-      )}
+      </div>
+    ) : (
+      <div className="flex h-full flex-col overflow-y-auto p-3.5 space-y-3">
+        {/* 4 Clean Focused Stage Pipeline Tabs */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#12141a] p-1">
+          {([
+            ['assemble', '1. Elenco & Roupas'],
+            ['rig', '2. Posar & Animar'],
+            ['look', '3. Visual & Ref.'],
+            ['vfx', '4. VFX & Godot'],
+          ] as [ViewerMode, string][]).map(([mId, lbl]) => (
+            <button
+              key={mId}
+              onClick={() => setMode(mId)}
+              className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors ${
+                mode === mId ? 'bg-[#4f8ff7] text-white' : 'text-slate-300 hover:bg-white/5'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+
+        {mode === 'assemble' && (
+          <AssemblePanel
+            importedAssets={importedAssets}
+            selectedAssetId={selectedAssetId}
+            onSelectAsset={(id) => {
+              setSelectedAssetId(id);
+              const found = importedAssets.find((a) => a.id === id);
+              if (found?.bones[0]) setSelectedGlbBoneName(pickBestInitialGLBBone(found.bones));
+            }}
+            assetTransformMode={assetTransformMode}
+            onChangeTransformMode={setAssetTransformMode}
+            showMannequinMesh={showMannequinMesh}
+            onToggleMannequinMesh={() => setShowMannequinMesh((v) => !v)}
+            showGlbSkeleton={showGlbSkeleton}
+            onToggleGlbSkeleton={() => setShowGlbSkeleton((v) => !v)}
+            onOpenPrepWorkspace={(subTab, assetId) => {
+              if (assetId) setSelectedAssetId(assetId);
+              if (subTab) setPrepSubTab(subTab);
+              onSwitchWorkspacePhase?.('prep');
+            }}
+            onToggleAssetVisible={(id) =>
+              setImportedAssets((prev) =>
+                prev.map((a) => {
+                  if (a.id !== id) return a;
+                  const nextVis = !a.visible;
+                  if (a.anchorWrapper) a.anchorWrapper.visible = nextVis;
+                  a.object.visible = nextVis;
+                  a.transferredMeshes?.forEach((sk) => {
+                    sk.visible = nextVis;
+                    const peer = sk.userData?._gameOutlinePeer as THREE.Object3D | undefined;
+                    if (peer) peer.visible = nextVis;
+                  });
+                  return { ...a, visible: nextVis };
+                })
+              )
+            }
+            onSelectCharacterForStage={(id) => {
+              const found = importedAssets.find((a) => a.id === id);
+              setSelectedAssetId(id);
+              if (found) {
+                setImportedAssets((prev) =>
+                  prev.map((a) => (a.id === id ? { ...a, visible: true } : a))
+                );
+                if (found.bones[0]) setSelectedGlbBoneName(pickBestInitialGLBBone(found.bones));
+                setShowMannequinMesh(false);
+              }
+            }}
+            onEquipSlotVariant={(slot, assetId) =>
+              setImportedAssets((prev) =>
+                prev.map((a) => {
+                  if (!a.sentToStage || a.role !== 'garment' || a.slot !== slot) return a;
+                  const eq = assetId !== null && a.id === assetId;
+                  return { ...a, equippedInStage: eq, visible: eq ? true : a.visible };
+                })
+              )
+            }
+            onEquipWeaponVariant={(assetId) =>
+              setImportedAssets((prev) =>
+                prev.map((a) => {
+                  if (!a.sentToStage || a.role !== 'weapon') return a;
+                  const eq = assetId !== null && a.id === assetId;
+                  return { ...a, equippedInStage: eq, visible: eq ? true : a.visible };
+                })
+              )
+            }
+            onUpdateAssetScaleMult={(id, mult) =>
+              setImportedAssets((prev) =>
+                prev.map((a) => {
+                  if (a.id !== id) return a;
+                  const updated = { ...a, scaleMult: mult };
+                  if (a.role === 'weapon' && a.anchorWrapper) applyAnchorTransformToAsset(updated);
+                  else a.object.scale.setScalar(a.baseScale * mult);
+                  return updated;
+                })
+              )
+            }
+            onResetAssetTransform={(id) => {
+              const found = importedAssets.find((a) => a.id === id);
+              if (!found) return;
+              if (found.role === 'weapon' && found.anchorWrapper) {
+                const defaultCfg = createDefaultAnchorConfig(found.slot, 'weapon');
+                const updated: ImportedAssetItem = {
+                  ...found,
+                  scaleMult: 1,
+                  anchorConfig: defaultCfg,
+                };
+                found.anchorWrapper.position.set(0, 1.0, 0);
+                found.anchorWrapper.rotation.set(0, 0, 0);
+                applyAnchorTransformToAsset(updated);
+                setImportedAssets((prev) => prev.map((a) => (a.id === id ? updated : a)));
+              } else {
+                found.object.position.set(0, 0, 0);
+                found.object.rotation.set(0, 0, 0);
+                found.object.scale.setScalar(found.baseScale);
+                setImportedAssets((prev) =>
+                  prev.map((a) => (a.id === id ? { ...a, scaleMult: 1 } : a))
+                );
+              }
+            }}
+            onFrameScene={() => frameSceneBounds(false)}
+          />
+        )}
 
       {mode === 'rig' && (
         <PoseAndBonesPanel
@@ -2931,6 +5125,7 @@ export const Studio3D: React.FC<Studio3DProps> = ({
             (['handL', 'handR', 'footL', 'footR'] as const).forEach((k) => {
               st.ikHandles[k].position.copy(st.rig.ikTargets[k]);
             });
+            rebuildRigPinHandles(st.rig, selectedJointId);
             setRigArchetype(nextArch);
             setJointTick((t) => t + 1);
           }}
@@ -3431,15 +5626,6 @@ export const Studio3D: React.FC<Studio3DProps> = ({
 
               <div className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-white/15 bg-[#181b23]/95">
                 <button
-                  onClick={() => setShowGizmos((s) => !s)}
-                  className={`flex h-full items-center gap-1 px-2 text-[11px] ${showGizmos ? 'text-white' : 'text-slate-400'}`}
-                  title="Gizmos (H)"
-                >
-                  {showGizmos ? <Eye className="h-3.5 w-3.5 text-[#38bdf8]" /> : <EyeOff className="h-3.5 w-3.5" />}
-                  <span className="hidden lg:inline">Gizmos</span>
-                </button>
-                <div className="h-3.5 w-px bg-white/10" />
-                <button
                   onClick={() => setShowGlbSkeleton((v) => !v)}
                   className={`flex h-full items-center gap-1 px-2 text-[11px] ${
                     showGlbSkeleton ? 'bg-[#4f8ff7]/20 text-sky-200' : 'text-slate-300'
@@ -3460,112 +5646,162 @@ export const Studio3D: React.FC<Studio3DProps> = ({
                 </button>
               </div>
 
-              <div className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-white/15 bg-[#181b23]/95">
-                <button
-                  onClick={() => setMode('look')}
-                  className={`flex h-full items-center gap-1 px-2 text-[11px] ${
-                    mode === 'look' || activeRefDisplaySrc ? 'bg-[#4f8ff7]/20 text-[#38bdf8]' : 'text-slate-200'
-                  }`}
-                  title="Folha de Referência 3D & Visual"
-                >
-                  <ImageIcon className="h-3.5 w-3.5" />
-                  <span className="hidden lg:inline">Ref.</span>
-                </button>
-                <div className="h-3.5 w-px bg-white/10" />
-                <button
-                  onClick={() => setMangaLight((m) => !m)}
-                  className={`flex h-full items-center gap-1 px-2 text-[11px] ${
-                    mangaLight ? 'bg-amber-500/20 text-amber-200' : 'text-slate-200'
-                  }`}
-                  title="Luz Mangá"
-                >
-                  <Contrast className="h-3.5 w-3.5" />
-                  <span className="hidden xl:inline">Luz</span>
-                </button>
-                <div className="h-3.5 w-px bg-white/10" />
-                <button
-                  onClick={() => setToonMode((t) => !t)}
-                  className={`flex h-full items-center gap-1 px-2 text-[11px] ${
-                    toonMode ? 'bg-[#4f8ff7]/25 text-white' : 'text-slate-200'
-                  }`}
-                  title="Cel-Shading / Toon"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-[#38bdf8]" />
-                  <span className="hidden lg:inline">Toon</span>
-                </button>
-              </div>
-
-              {/* Cross-Studio 3D -> 2D / Manga Bridge */}
-              <div className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-[#38bdf8]/40 bg-[#181b23]/95 ml-auto">
-                <button
-                  onClick={() => onCaptureTo2DLightbox(captureCleanPNG())}
-                  className="flex h-full items-center gap-1 px-2 text-[11px] font-medium text-white hover:bg-[#232734]"
-                  title="Enviar pose atual limpa para Mesa de Luz do 2D"
-                >
-                  <Camera className="h-3.5 w-3.5 text-[#38bdf8]" />
-                  <span className="hidden sm:inline">Pose → 2D</span>
-                </button>
-                {onCaptureSequenceTo2DLightbox && (
-                  <>
+              {workspacePhase === 'prep' ? (
+                <>
+                  {prepSubTab === 'texture' && uvPaintActive && (
+                    <div className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-sky-400/50 bg-sky-500/20 px-2.5 text-[11px] font-medium text-sky-100">
+                      <Paintbrush className="h-3.5 w-3.5 text-sky-300" />
+                      <span>Pincel UV 3D ATIVO · Arraste no modelo</span>
+                      <button
+                        onClick={() => setUvPaintActive(false)}
+                        className="ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25"
+                      >
+                        Sair
+                      </button>
+                    </div>
+                  )}
+                  {prepSubTab === 'weights' && weightPaintActive && (
+                    <div className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/20 px-2.5 text-[11px] font-medium text-amber-100">
+                      <Bone className="h-3.5 w-3.5 text-amber-300" />
+                      <span>Mapa de Peso ATIVO · Pinte no modelo</span>
+                      <button
+                        onClick={() => setWeightPaintActive(false)}
+                        className="ml-1 rounded bg-white/15 px-1.5 py-0.5 text-[10px] hover:bg-white/25"
+                      >
+                        Sair
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    onClick={sendAllToStageAndGo}
+                    className="ml-auto flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-500 shadow"
+                    title="Levar tudo para o Estúdio 3D & Rig e animar"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    <span>Ir para Animação →</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-white/15 bg-[#181b23]/95">
+                    <button
+                      onClick={() => setMode('look')}
+                      className={`flex h-full items-center gap-1 px-2 text-[11px] ${
+                        mode === 'look' || activeRefDisplaySrc
+                          ? 'bg-[#4f8ff7]/20 text-[#38bdf8]'
+                          : 'text-slate-200'
+                      }`}
+                      title="Folha de Referência 3D & Visual"
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      <span className="hidden lg:inline">Ref.</span>
+                    </button>
                     <div className="h-3.5 w-px bg-white/10" />
                     <button
-                      onClick={captureSequenceTo2D}
-                      className="flex h-full items-center gap-1 px-2 text-[11px] font-medium text-sky-200 hover:bg-[#4f8ff7]/25"
-                      title="Enviar toda a animação 3D (ou Trecho) quadro a quadro para a Mesa de Luz do 2D"
+                      onClick={() => setMangaLight((m) => !m)}
+                      className={`flex h-full items-center gap-1 px-2 text-[11px] ${
+                        mangaLight ? 'bg-amber-500/20 text-amber-200' : 'text-slate-200'
+                      }`}
+                      title="Luz Mangá"
                     >
-                      <Film className="h-3.5 w-3.5 text-[#38bdf8]" />
-                      <span className="hidden md:inline">Seq. 3D → 2D</span>
+                      <Contrast className="h-3.5 w-3.5" />
+                      <span className="hidden xl:inline">Luz</span>
                     </button>
-                  </>
-                )}
-                <div className="h-3.5 w-px bg-white/10" />
-                <button
-                  onClick={() => onCaptureTo2DLayer(captureCleanPNG())}
-                  className="flex h-full items-center gap-1 px-2 text-[11px] text-emerald-200 hover:bg-[#232734]"
-                  title="Inserir na camada ativa do 2D"
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  <span className="hidden xl:inline">Camada</span>
-                </button>
-                <div className="h-3.5 w-px bg-white/10" />
-                <div className="flex h-full items-center bg-[#4f8ff7]/20">
-                  <select
-                    value={targetMangaPanel === 'background' ? 'bg' : String(targetMangaPanel)}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setTargetMangaPanel(v === 'bg' ? 'background' : Number(v));
-                    }}
-                    className="h-full bg-transparent pl-1.5 pr-0.5 text-[10px] font-semibold text-sky-100 outline-none cursor-pointer"
-                    title="Escolha em qual Quadro da folha de Mangá a pose será inserida"
-                  >
-                    {(mangaPanels.length > 0
-                      ? mangaPanels
-                      : [
-                          { id: '0', index: 0, hasArt: false },
-                          { id: '1', index: 1, hasArt: false },
-                          { id: '2', index: 2, hasArt: false },
-                          { id: '3', index: 3, hasArt: false },
-                        ]
-                    ).map((pn) => (
-                      <option key={pn.id} value={String(pn.index)} className="bg-[#12141a] text-white">
-                        Q{pn.index + 1}
-                        {pn.hasArt ? ' ✓' : ''}
-                      </option>
-                    ))}
-                    <option value="bg" className="bg-[#12141a] text-white">
-                      Fundo
-                    </option>
-                  </select>
+                    <div className="h-3.5 w-px bg-white/10" />
+                    <button
+                      onClick={() => setToonMode((t) => !t)}
+                      className={`flex h-full items-center gap-1 px-2 text-[11px] ${
+                        toonMode ? 'bg-[#4f8ff7]/25 text-white' : 'text-slate-200'
+                      }`}
+                      title="Cel-Shading / Toon"
+                    >
+                      <Sparkles className="h-3.5 w-3.5 text-[#38bdf8]" />
+                      <span className="hidden lg:inline">Toon</span>
+                    </button>
+                  </div>
+
                   <button
-                    onClick={() => onCaptureToManga(captureCleanPNG(), targetMangaPanel)}
-                    className="flex h-full items-center gap-1 bg-[#4f8ff7] px-2 text-[11px] font-medium text-white hover:bg-[#3b7be3]"
-                    title="Enviar pose atual direto para o Quadro escolhido no Mangá"
+                    onClick={() => onSwitchWorkspacePhase?.('prep')}
+                    className="flex h-8 shrink-0 items-center gap-1 rounded-lg border border-sky-400/35 bg-[#181b23]/95 px-2 text-[11px] font-medium text-sky-200 hover:bg-sky-500/15"
+                    title="Voltar para Tratamento 3D (pintar textura, ajustar pesos ou âncoras)"
                   >
-                    <Send className="h-3 w-3" />
-                    <span>Mangá</span>
+                    <Wrench className="h-3.5 w-3.5 text-[#38bdf8]" />
+                    <span className="hidden xl:inline">Tratar 3D</span>
                   </button>
-                </div>
-              </div>
+
+                  {/* Cross-Studio 3D -> 2D / Manga Bridge */}
+                  <div className="flex h-8 shrink-0 items-center overflow-hidden rounded-lg border border-[#38bdf8]/40 bg-[#181b23]/95 ml-auto">
+                    <button
+                      onClick={() => onCaptureTo2DLightbox(captureCleanPNG())}
+                      className="flex h-full items-center gap-1 px-2 text-[11px] font-medium text-white hover:bg-[#232734]"
+                      title="Enviar pose atual limpa para Mesa de Luz do 2D"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#38bdf8]" />
+                      <span className="hidden sm:inline">Pose → 2D</span>
+                    </button>
+                    {onCaptureSequenceTo2DLightbox && (
+                      <>
+                        <div className="h-3.5 w-px bg-white/10" />
+                        <button
+                          onClick={captureSequenceTo2D}
+                          className="flex h-full items-center gap-1 px-2 text-[11px] font-medium text-sky-200 hover:bg-[#4f8ff7]/25"
+                          title="Enviar toda a animação 3D (ou Trecho) quadro a quadro para a Mesa de Luz do 2D"
+                        >
+                          <Film className="h-3.5 w-3.5 text-[#38bdf8]" />
+                          <span className="hidden md:inline">Seq. 3D → 2D</span>
+                        </button>
+                      </>
+                    )}
+                    <div className="h-3.5 w-px bg-white/10" />
+                    <button
+                      onClick={() => onCaptureTo2DLayer(captureCleanPNG())}
+                      className="flex h-full items-center gap-1 px-2 text-[11px] text-emerald-200 hover:bg-[#232734]"
+                      title="Inserir na camada ativa do 2D"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      <span className="hidden xl:inline">Camada</span>
+                    </button>
+                    <div className="h-3.5 w-px bg-white/10" />
+                    <div className="flex h-full items-center bg-[#4f8ff7]/20">
+                      <select
+                        value={targetMangaPanel === 'background' ? 'bg' : String(targetMangaPanel)}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setTargetMangaPanel(v === 'bg' ? 'background' : Number(v));
+                        }}
+                        className="h-full bg-transparent pl-1.5 pr-0.5 text-[10px] font-semibold text-sky-100 outline-none cursor-pointer"
+                        title="Escolha em qual Quadro da folha de Mangá a pose será inserida"
+                      >
+                        {(mangaPanels.length > 0
+                          ? mangaPanels
+                          : [
+                              { id: '0', index: 0, hasArt: false },
+                              { id: '1', index: 1, hasArt: false },
+                              { id: '2', index: 2, hasArt: false },
+                              { id: '3', index: 3, hasArt: false },
+                            ]
+                        ).map((pn) => (
+                          <option key={pn.id} value={String(pn.index)} className="bg-[#12141a] text-white">
+                            Q{pn.index + 1}
+                            {pn.hasArt ? ' ✓' : ''}
+                          </option>
+                        ))}
+                        <option value="bg" className="bg-[#12141a] text-white">
+                          Fundo
+                        </option>
+                      </select>
+                      <button
+                        onClick={() => onCaptureToManga(captureCleanPNG(), targetMangaPanel)}
+                        className="flex h-full items-center gap-1 bg-[#4f8ff7] px-2 text-[11px] font-medium text-white hover:bg-[#3b7be3]"
+                        title="Enviar pose atual direto para o Quadro escolhido no Mangá"
+                      >
+                        <Send className="h-3 w-3" />
+                        <span>Mangá</span>
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <button
                 onClick={() => setDrawerOpen((o) => !o)}
@@ -3578,10 +5814,10 @@ export const Studio3D: React.FC<Studio3DProps> = ({
           )}
           </div>
 
-          {/* Row 2: Pose HUD (Left) + Camera Preset Strip (Right), never colliding on mobile */}
+          {/* Row 2: Pose HUD (Left, Stage Rig only) + Camera Preset Strip (Right), never colliding on mobile */}
           {!zenMode && (
             <div className="flex flex-wrap items-start justify-between gap-1.5">
-              {mode === 'rig' ? (
+              {workspacePhase === 'stage' && mode === 'rig' ? (
                 <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto no-scrollbar rounded-xl border border-white/15 bg-[#181b23]/95 p-1 shadow-xl">
                   {activeGlbAsset ? (
                     <>
@@ -3702,7 +5938,104 @@ export const Studio3D: React.FC<Studio3DProps> = ({
                   >
                     <RotateCcw className="h-3 w-3" /> Zerar
                   </button>
+                  <button
+                    onClick={() => setShowAxisHud((v) => !v)}
+                    className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[10px] font-semibold whitespace-nowrap ${
+                      showAxisHud
+                        ? 'bg-[#4f8ff7] text-white'
+                        : 'bg-[#232734] text-sky-200 hover:text-white'
+                    }`}
+                    title="Abrir/fechar painel rápido de rotação por eixos X/Y/Z no viewport"
+                  >
+                    <Sliders className="h-3 w-3" /> Eixos X/Y/Z
+                  </button>
+                  {!activeGlbAsset && (
+                    <button
+                      onClick={() => setShowRigPins((v) => !v)}
+                      className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[10px] font-medium whitespace-nowrap ${
+                        showRigPins
+                          ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                          : 'bg-[#232734] text-slate-300 hover:text-white'
+                      }`}
+                      title="Mostrar/ocultar pinos clicáveis nas articulações do manequim"
+                    >
+                      <Bone className="h-3 w-3" /> Pinos
+                    </button>
+                  )}
                 </div>
+              ) : workspacePhase === 'prep' ? (
+                (() => {
+                  const charAsset = importedAssets.find((a) => a.role === 'character') || null;
+                  const garmentAssets = importedAssets.filter((a) => a.role === 'garment');
+                  const weaponAssets = importedAssets.filter((a) => a.role === 'weapon');
+                  const charReady = Boolean(charAsset && charAsset.bones.length > 0);
+                  const unboundGarment = garmentAssets.find(
+                    (g) => !g.transferredMeshes || g.transferredMeshes.length === 0
+                  );
+                  const step2Done = garmentAssets.length > 0 && !unboundGarment;
+                  return (
+                    <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-white/15 bg-[#181b23]/95 px-2 py-1 text-[10px] shadow-xl">
+                      <button
+                        onClick={() => {
+                          if (charAsset) setSelectedAssetId(charAsset.id);
+                          else glbInputRef.current?.click();
+                        }}
+                        className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                          charReady
+                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                            : charAsset
+                            ? 'bg-amber-500/20 text-amber-100 border border-amber-400/40'
+                            : 'bg-[#232734] text-sky-200 hover:bg-[#4f8ff7]/25'
+                        }`}
+                      >
+                        <span>
+                          {charReady
+                            ? `✓ 1. ${charAsset!.name} (${charAsset!.bones.length} ossos)`
+                            : charAsset
+                            ? `1. Rigar ${charAsset.name}`
+                            : '1. + Importar Boneco'}
+                        </span>
+                      </button>
+
+                      <span className="text-slate-500">→</span>
+
+                      <button
+                        onClick={() => {
+                          if (unboundGarment) setSelectedAssetId(unboundGarment.id);
+                          else if (garmentAssets[0]) setSelectedAssetId(garmentAssets[0].id);
+                          else if (weaponAssets[0]) setSelectedAssetId(weaponAssets[0].id);
+                          else glbInputRef.current?.click();
+                        }}
+                        className={`flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                          step2Done
+                            ? 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35'
+                            : unboundGarment
+                            ? 'bg-[#4f8ff7]/25 text-sky-100 border border-[#38bdf8]/45'
+                            : 'bg-[#232734] text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        <span>
+                          {step2Done
+                            ? `✓ 2. Roupa vestida (${garmentAssets.length})`
+                            : unboundGarment
+                            ? `2. Vestir ${unboundGarment.name}`
+                            : weaponAssets.length > 0
+                            ? `✓ 2. Arma (${weaponAssets.length})`
+                            : '2. + Roupa / Arma'}
+                        </span>
+                      </button>
+
+                      <span className="text-slate-500">→</span>
+
+                      <button
+                        onClick={sendAllToStageAndGo}
+                        className="flex items-center gap-1 rounded-md bg-emerald-600/85 px-2 py-1 font-semibold text-white hover:bg-emerald-500"
+                      >
+                        3. Animar →
+                      </button>
+                    </div>
+                  );
+                })()
               ) : (
                 <div />
               )}
@@ -3728,10 +6061,202 @@ export const Studio3D: React.FC<Studio3DProps> = ({
               </div>
             </div>
           )}
+
+          {/* Quick Viewport Axis Posing HUD (additive X/Y/Z posing for both Mannequin & GLB without removing IK/FK) */}
+          {!zenMode && workspacePhase === 'stage' && mode === 'rig' && showAxisHud && (() => {
+            void jointTick;
+            const st = threeRef.current;
+            const usingGlb = Boolean(activeGlbAsset && activeGlbAsset.bones.length > 0);
+            const eulerDeg: [number, number, number] = usingGlb && activeGlbAsset
+              ? getGLBBoneRelativeEulerDeg(activeGlbAsset, selectedGlbBoneName)
+              : (() => {
+                  const j = st?.rig.joints[selectedJointId] || st?.rig.jointList[0];
+                  if (!j) return [0, 0, 0];
+                  return [
+                    Math.round(THREE.MathUtils.radToDeg(j.pivot.rotation.x)),
+                    Math.round(THREE.MathUtils.radToDeg(j.pivot.rotation.y)),
+                    Math.round(THREE.MathUtils.radToDeg(j.pivot.rotation.z)),
+                  ];
+                })();
+            const hipY = !usingGlb && st?.rig.joints.hips ? st.rig.joints.hips.pivot.position.y : 0.96;
+            const glbSelectableBones = activeGlbAsset
+              ? activeGlbAsset.bones.filter((b) => {
+                  if (showAllGlbBones || activeGlbAsset.bones.length <= 65) return true;
+                  return b.name === selectedGlbBoneName || isCoreGLBBone(b, activeGlbAsset.bones.length, activeGlbAsset.boneGroups?.[b.name]);
+                })
+              : [];
+            const activeBoneLabel = usingGlb && activeGlbAsset
+              ? (activeGlbAsset.boneLabels?.[selectedGlbBoneName] || selectedGlbBoneName || 'Osso')
+              : (st?.rig.joints[selectedJointId]?.label || selectedJointId);
+
+            const applyAxisDeg = (axis: 'x' | 'y' | 'z', deg: number) => {
+              const cur = threeRef.current;
+              if (!cur) return;
+              if (glbPlayingRef.current) {
+                glbPlayingRef.current = false;
+                setGlbPlaying(false);
+              }
+              if (usingGlb && activeGlbAsset) {
+                setGLBBoneRelativeEulerAxis(activeGlbAsset, selectedGlbBoneName, axis, deg, anatomicalLimits);
+              } else {
+                const j = cur.rig.joints[selectedJointId];
+                if (!j) return;
+                j.pivot.rotation[axis] = THREE.MathUtils.degToRad(deg);
+                if (anatomicalLimits) clampBoneAnatomicalRotation(j.id, j.pivot.rotation);
+                syncIKTargetsFromRig(cur.rig);
+                (['handL', 'handR', 'footL', 'footR'] as const).forEach((k) => {
+                  cur.ikHandles[k].position.copy(cur.rig.ikTargets[k]);
+                });
+              }
+              setJointTick((t) => t + 1);
+            };
+
+            return (
+              <div className="pointer-events-auto mt-1 w-64 max-w-[calc(100vw-24px)] rounded-xl border border-white/15 bg-[#181b23]/92 backdrop-blur-md p-2.5 shadow-2xl space-y-2">
+                <div className="flex items-center justify-between gap-1 border-b border-white/10 pb-1.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Sliders className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]" />
+                    <span className="text-[11px] font-semibold text-white truncate">
+                      Pose por Eixos ({activeBoneLabel})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => {
+                        const cur = threeRef.current;
+                        if (!cur) return;
+                        pushPoseUndoSnapshot();
+                        if (glbPlaying) setGlbPlaying(false);
+                        if (usingGlb && activeGlbAsset) {
+                          const b = activeGlbAsset.bones.find((x) => x.name === selectedGlbBoneName) || activeGlbAsset.bones[0];
+                          if (!b) return;
+                          const r = activeGlbAsset.restPose[b.name];
+                          if (r) {
+                            b.bone.position.set(...r.pos);
+                            b.bone.quaternion.set(...r.quat);
+                          } else {
+                            b.bone.rotation.set(0, 0, 0);
+                          }
+                          activeGlbAsset.object.updateMatrixWorld(true);
+                        } else {
+                          const j = cur.rig.joints[selectedJointId];
+                          if (j) j.pivot.rotation.set(...j.defaultEuler);
+                          syncIKTargetsFromRig(cur.rig);
+                          (['handL', 'handR', 'footL', 'footR'] as const).forEach((k) => {
+                            cur.ikHandles[k].position.copy(cur.rig.ikTargets[k]);
+                          });
+                        }
+                        setJointTick((t) => t + 1);
+                      }}
+                      className="rounded bg-[#232734] px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
+                      title="Zerar apenas este osso"
+                    >
+                      Zerar Osso
+                    </button>
+                    <button
+                      onClick={() => setShowAxisHud(false)}
+                      className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+                      title="Fechar painel rápido"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Joint / Bone Selector */}
+                <select
+                  value={usingGlb ? selectedGlbBoneName : selectedJointId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setSelectedAttachmentId(null);
+                    if (usingGlb) setSelectedGlbBoneName(val);
+                    else setSelectedJointId(val as BoneId3D);
+                  }}
+                  className="w-full rounded-lg border border-white/10 bg-[#11131a] px-2 py-1 text-[11px] text-slate-100 outline-none focus:border-[#4f8ff7]"
+                >
+                  {usingGlb
+                    ? glbSelectableBones.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {activeGlbAsset?.boneLabels?.[b.name] || b.name}
+                        </option>
+                      ))
+                    : (st?.rig.jointList || []).map((j) => (
+                        <option key={j.id} value={j.id}>
+                          {j.label}
+                        </option>
+                      ))}
+                </select>
+
+                {/* X / Y / Z Sliders */}
+                <div className="space-y-1.5">
+                  {([
+                    ['x', 'Eixo X', 'text-rose-300', eulerDeg[0]],
+                    ['y', 'Eixo Y', 'text-emerald-300', eulerDeg[1]],
+                    ['z', 'Eixo Z', 'text-sky-300', eulerDeg[2]],
+                  ] as const).map(([axis, label, colorCls, val]) => (
+                    <div key={axis} className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className={`font-semibold ${colorCls}`}>{label}</span>
+                        <span className="font-mono-num text-slate-300">{val}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        value={val}
+                        onPointerDown={() => pushPoseUndoSnapshot()}
+                        onChange={(e) => applyAxisDeg(axis, Number(e.target.value))}
+                        className="w-full accent-[#4f8ff7] h-1.5 cursor-pointer"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Procedural Mannequin Hip Height */}
+                {!usingGlb && st?.rig.joints.hips && (
+                  <div className="border-t border-white/10 pt-1.5 space-y-0.5">
+                    <div className="flex items-center justify-between text-[10px]">
+                      <span className="font-medium text-amber-300">Quadril (Altura Y)</span>
+                      <span className="font-mono-num text-slate-300">{hipY.toFixed(2)}m</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-0.35}
+                      max={1.85}
+                      step={0.01}
+                      value={hipY}
+                      onPointerDown={() => pushPoseUndoSnapshot()}
+                      onChange={(e) => {
+                        const cur = threeRef.current;
+                        if (!cur?.rig.joints.hips) return;
+                        cur.rig.joints.hips.pivot.position.y = Number(e.target.value);
+                        if (lockFeetOnGround) {
+                          pinRig3DFeetToTargets(
+                            cur.rig,
+                            true,
+                            pinFootTargetsRef.current.L,
+                            true,
+                            pinFootTargetsRef.current.R
+                          );
+                        }
+                        syncIKTargetsFromRig(cur.rig);
+                        (['handL', 'handR', 'footL', 'footR'] as const).forEach((k) => {
+                          cur.ikHandles[k].position.copy(cur.rig.ikTargets[k]);
+                        });
+                        setJointTick((t) => t + 1);
+                      }}
+                      className="w-full accent-amber-400 h-1.5 cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Bottom Dock: Animation Lists (Clips) + Timeline 3D + Onion Skin + Trecho */}
-        {!zenMode && (
+        {!zenMode && workspacePhase === 'stage' && (
           <div
             className={`pointer-events-auto absolute bottom-2.5 left-1/2 -translate-x-1/2 z-20 transition-transform duration-200 w-[calc(100%-16px)] max-w-[880px] ${
               dockCollapsed ? 'translate-y-[calc(100%-32px)]' : 'translate-y-0'
@@ -4186,7 +6711,9 @@ export const Studio3D: React.FC<Studio3DProps> = ({
       {drawerOpen && (
         <div className="fixed inset-x-0 bottom-14 top-20 z-40 flex flex-col rounded-t-2xl border-t border-white/15 bg-[#181b23] shadow-2xl lg:hidden">
           <div className="flex items-center justify-between border-b border-white/10 px-4 py-2">
-            <span className="text-xs font-semibold text-white">Estúdio 3D</span>
+            <span className="text-xs font-semibold text-white">
+              {workspacePhase === 'prep' ? 'Tratamento 3D' : 'Estúdio 3D'}
+            </span>
             <button
               onClick={() => setDrawerOpen(false)}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300"

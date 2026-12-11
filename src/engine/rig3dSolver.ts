@@ -1171,7 +1171,7 @@ export function bakeAndStripExistingSkeleton(root: THREE.Object3D): THREE.Group 
   cleanGroup.position.copy(root.position);
   cleanGroup.rotation.copy(root.rotation);
   cleanGroup.scale.copy(root.scale);
-  cleanGroup.visible = root.visible;
+  cleanGroup.visible = true;
 
   const v = new THREE.Vector3();
   const nrm = new THREE.Vector3();
@@ -1180,7 +1180,7 @@ export function bakeAndStripExistingSkeleton(root: THREE.Object3D): THREE.Group 
 
   root.traverse((o: any) => {
     if (!o.isMesh || !o.geometry) return;
-    if (o.userData?.isGameOutlineShell || o.userData?.isRigGizmo || o.userData?.ikKey) return;
+    if (o.userData?.isGameOutlineShell || o.userData?.isRigGizmo || o.userData?.ikKey || o.userData?.isTransferredGarment) return;
 
     const rawGeo: THREE.BufferGeometry = o.geometry.clone();
     localToRoot.multiplyMatrices(rootInv, o.matrixWorld);
@@ -1275,6 +1275,7 @@ export function bakeAndStripExistingSkeleton(root: THREE.Object3D): THREE.Group 
     staticMesh.name = o.name || 'StaticPart';
     staticMesh.castShadow = o.castShadow;
     staticMesh.receiveShadow = o.receiveShadow;
+    staticMesh.visible = true;
     staticMesh.userData = {
       ...o.userData,
       isStaticBaked: true,
@@ -1330,7 +1331,23 @@ export function generateDefaultMixamoMarkersFromBox(box: THREE.Box3): MixamoMark
  */
 export function estimateMixamoMarkersFromObject(root: THREE.Object3D): MixamoMarkerSet {
   root.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(root);
+  const box = new THREE.Box3();
+  root.traverse((o: any) => {
+    if (!o.isMesh || !o.geometry) return;
+    if (o.userData?.isGameOutlineShell || o.userData?.isRigGizmo || o.userData?.ikKey) return;
+    if (o.userData?.isTransferredGarment) return;
+    let cur: THREE.Object3D | null = o;
+    let visOk = true;
+    while (cur && cur !== root) {
+      if (!cur.visible) {
+        visOk = false;
+        break;
+      }
+      cur = cur.parent;
+    }
+    if (visOk) box.expandByObject(o);
+  });
+  if (box.isEmpty()) box.setFromObject(root);
   const fallback = generateDefaultMixamoMarkersFromBox(box);
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
@@ -1622,9 +1639,25 @@ export function bindStaticModelWithMixamoMarkers(
   const offY = -rawBox.min.y * normScale;
   const offZ = -rawCenter.z * normScale;
 
-  // Map user's world-space markers using the exact same transform as the character's current world box
+  // Map user's world-space markers using the exact same visible-mesh world box
   sourceObject.updateMatrixWorld(true);
-  const worldBox = new THREE.Box3().setFromObject(sourceObject);
+  const worldBox = new THREE.Box3();
+  sourceObject.traverse((o: any) => {
+    if (!o.isMesh || !o.geometry) return;
+    if (o.userData?.isGameOutlineShell || o.userData?.isRigGizmo || o.userData?.ikKey) return;
+    if (o.userData?.isTransferredGarment) return;
+    let cur: THREE.Object3D | null = o;
+    let visOk = true;
+    while (cur && cur !== sourceObject) {
+      if (!cur.visible) {
+        visOk = false;
+        break;
+      }
+      cur = cur.parent;
+    }
+    if (visOk) worldBox.expandByObject(o);
+  });
+  if (worldBox.isEmpty()) worldBox.setFromObject(sourceObject);
   const worldSize = worldBox.getSize(new THREE.Vector3());
   const worldCenter = worldBox.getCenter(new THREE.Vector3());
   const worldH = Math.max(0.15, worldSize.y);
@@ -2635,29 +2668,79 @@ export function transferSkinWeightsFromBody(
 
   const gv = new THREE.Vector3();
   const bv = new THREE.Vector3();
-  const stride = bodyPos.count > 2800 ? 2 : 1;
+  const stride = bodyPos.count > 4500 ? 2 : 1;
 
   for (let i = 0; i < count; i++) {
     gv.fromBufferAttribute(gPos, i);
-    let bestJ = 0;
-    let bestD = Infinity;
+
+    let j0 = 0, d0 = Infinity;
+    let j1 = 0, d1 = Infinity;
+    let j2 = 0, d2 = Infinity;
+    let j3 = 0, d3 = Infinity;
+
     for (let j = 0; j < bodyPos.count; j += stride) {
       bv.fromBufferAttribute(bodyPos, j);
       const d = gv.distanceToSquared(bv);
-      if (d < bestD) {
-        bestD = d;
-        bestJ = j;
+      if (d < d0) {
+        d3 = d2; j3 = j2;
+        d2 = d1; j2 = j1;
+        d1 = d0; j1 = j0;
+        d0 = d; j0 = j;
+      } else if (d < d1) {
+        d3 = d2; j3 = j2;
+        d2 = d1; j2 = j1;
+        d1 = d; j1 = j;
+      } else if (d < d2) {
+        d3 = d2; j3 = j2;
+        d2 = d; j2 = j;
+      } else if (d < d3) {
+        d3 = d; j3 = j;
       }
     }
-    skinIndices[i * 4] = bodySkinIdx.getX(bestJ);
-    skinIndices[i * 4 + 1] = bodySkinIdx.getY(bestJ);
-    skinIndices[i * 4 + 2] = bodySkinIdx.getZ(bestJ);
-    skinIndices[i * 4 + 3] = bodySkinIdx.getW(bestJ);
 
-    skinWeights[i * 4] = bodySkinWt.getX(bestJ);
-    skinWeights[i * 4 + 1] = bodySkinWt.getY(bestJ);
-    skinWeights[i * 4 + 2] = bodySkinWt.getZ(bestJ);
-    skinWeights[i * 4 + 3] = bodySkinWt.getW(bestJ);
+    if (d0 < 1e-7) {
+      skinIndices[i * 4] = bodySkinIdx.getX(j0);
+      skinIndices[i * 4 + 1] = bodySkinIdx.getY(j0);
+      skinIndices[i * 4 + 2] = bodySkinIdx.getZ(j0);
+      skinIndices[i * 4 + 3] = bodySkinIdx.getW(j0);
+      skinWeights[i * 4] = bodySkinWt.getX(j0);
+      skinWeights[i * 4 + 1] = bodySkinWt.getY(j0);
+      skinWeights[i * 4 + 2] = bodySkinWt.getZ(j0);
+      skinWeights[i * 4 + 3] = bodySkinWt.getW(j0);
+      continue;
+    }
+
+    const candidates = [
+      { idx: j0, w: 1 / (d0 + 0.00015) },
+      { idx: j1, w: 0.7 / (d1 + 0.00015) },
+      { idx: j2, w: 0.45 / (d2 + 0.00015) },
+      { idx: j3, w: 0.25 / (d3 + 0.00015) },
+    ];
+    const boneAcc = new Map<number, number>();
+    for (const c of candidates) {
+      const bi = [
+        bodySkinIdx.getX(c.idx),
+        bodySkinIdx.getY(c.idx),
+        bodySkinIdx.getZ(c.idx),
+        bodySkinIdx.getW(c.idx),
+      ];
+      const bw = [
+        bodySkinWt.getX(c.idx),
+        bodySkinWt.getY(c.idx),
+        bodySkinWt.getZ(c.idx),
+        bodySkinWt.getW(c.idx),
+      ];
+      for (let k = 0; k < 4; k++) {
+        if (bw[k] <= 0.0001) continue;
+        boneAcc.set(bi[k], (boneAcc.get(bi[k]) || 0) + bw[k] * c.w);
+      }
+    }
+    const sorted = Array.from(boneAcc.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const total = sorted.reduce((acc, e) => acc + e[1], 0) || 1;
+    for (let k = 0; k < 4; k++) {
+      skinIndices[i * 4 + k] = sorted[k] ? sorted[k][0] : 0;
+      skinWeights[i * 4 + k] = sorted[k] ? sorted[k][1] / total : 0;
+    }
   }
 
   rawGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
@@ -2680,6 +2763,10 @@ export function transferSkinWeightsFromBody(
   }
   skinned.userData.modularSlot = slot;
   skinned.userData.partLabel = garmentSource.userData?.partLabel || `Roupa (${slot})`;
+  if (garmentSource.userData?._paintTex) {
+    skinned.userData._paintTex = garmentSource.userData._paintTex;
+    skinned.userData._paintCanvas = garmentSource.userData._paintCanvas;
+  }
   skinned.castShadow = true;
   skinned.receiveShadow = true;
   skinned.frustumCulled = false;
@@ -2711,6 +2798,189 @@ export function transferSkinWeightsHierarchy(
     const sk = transferSkinWeightsFromBody(bodyMesh, o as THREE.Mesh, skeleton, preserveWorldTransform);
     results.push(sk);
   });
+  return results;
+}
+
+/**
+ * Collects all body SkinnedMesh vertices across a character root (normalized into characterRoot local space),
+ * and transfers smooth 4-neighbor weights onto every mesh inside garmentRoot, returning SkinnedMeshes
+ * whose geometry lives cleanly in characterRoot local space and binds to the target Skeleton.
+ */
+export function transferSkinWeightsFromCharacterRoot(
+  characterRoot: THREE.Object3D,
+  garmentRoot: THREE.Object3D,
+  targetSkeleton: THREE.Skeleton,
+  fallbackSlot = 'torso',
+  fallbackLabel = 'Roupa'
+): THREE.SkinnedMesh[] {
+  characterRoot.updateMatrixWorld(true);
+  garmentRoot.updateMatrixWorld(true);
+  const invChar = new THREE.Matrix4().copy(characterRoot.matrixWorld).invert();
+
+  const targetBoneIndexByBone = new Map<THREE.Bone, number>();
+  const targetBoneIndexByName = new Map<string, number>();
+  targetSkeleton.bones.forEach((b, i) => {
+    targetBoneIndexByBone.set(b, i);
+    if (b.name && !targetBoneIndexByName.has(b.name)) targetBoneIndexByName.set(b.name, i);
+  });
+
+  // Sample vertices in characterRoot local space
+  const sampleCoords: number[] = [];
+  const sampleBoneIdx: number[] = [];
+  const sampleBoneWt: number[] = [];
+  const tmpV = new THREE.Vector3();
+  const toCharLocal = new THREE.Matrix4();
+
+  characterRoot.traverse((obj: any) => {
+    if (!obj.isSkinnedMesh || !obj.geometry) return;
+    if (obj.userData?.isGameOutlineShell || obj.userData?.isRigGizmo) return;
+    if (obj.userData?.isTransferredGarment) return;
+    // Skip anything inside garmentRoot
+    let p: THREE.Object3D | null = obj;
+    while (p) {
+      if (p === garmentRoot) return;
+      p = p.parent;
+    }
+    const geo = obj.geometry as THREE.BufferGeometry;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    const sIdx = geo.getAttribute('skinIndex') as THREE.BufferAttribute | undefined;
+    const sWt = geo.getAttribute('skinWeight') as THREE.BufferAttribute | undefined;
+    if (!pos || !sIdx || !sWt) return;
+
+    const srcBones: THREE.Bone[] = obj.skeleton?.bones || [];
+    const remap = srcBones.map((b) => {
+      const direct = targetBoneIndexByBone.get(b);
+      if (direct !== undefined) return direct;
+      return b?.name ? (targetBoneIndexByName.get(b.name) ?? 0) : 0;
+    });
+
+    toCharLocal.multiplyMatrices(invChar, obj.matrixWorld);
+    const step = pos.count > 8000 ? 2 : 1;
+
+    for (let i = 0; i < pos.count; i += step) {
+      tmpV.fromBufferAttribute(pos, i).applyMatrix4(toCharLocal);
+      sampleCoords.push(tmpV.x, tmpV.y, tmpV.z);
+      sampleBoneIdx.push(
+        remap[sIdx.getX(i)] ?? 0,
+        remap[sIdx.getY(i)] ?? 0,
+        remap[sIdx.getZ(i)] ?? 0,
+        remap[sIdx.getW(i)] ?? 0
+      );
+      sampleBoneWt.push(sWt.getX(i), sWt.getY(i), sWt.getZ(i), sWt.getW(i));
+    }
+  });
+
+  const sampleCount = sampleCoords.length / 3;
+  if (sampleCount === 0) return [];
+
+  const results: THREE.SkinnedMesh[] = [];
+  const gv = new THREE.Vector3();
+
+  garmentRoot.traverse((o: any) => {
+    if (!o.isMesh || o.userData?.isGameOutlineShell || o.userData?.isRigGizmo) return;
+    if (!o.geometry?.attributes?.position) return;
+
+    const rawGeo: THREE.BufferGeometry = o.geometry.clone();
+    toCharLocal.multiplyMatrices(invChar, o.matrixWorld);
+    rawGeo.applyMatrix4(toCharLocal);
+    transformMorphPositionDeltas(rawGeo, toCharLocal);
+    if (!rawGeo.attributes.normal) rawGeo.computeVertexNormals();
+
+    const gPos = rawGeo.getAttribute('position') as THREE.BufferAttribute;
+    const count = gPos.count;
+    const skinIndices = new Uint16Array(count * 4);
+    const skinWeights = new Float32Array(count * 4);
+
+    for (let i = 0; i < count; i++) {
+      gv.fromBufferAttribute(gPos, i);
+      let j0 = 0, d0 = Infinity;
+      let j1 = 0, d1 = Infinity;
+      let j2 = 0, d2 = Infinity;
+      let j3 = 0, d3 = Infinity;
+
+      for (let j = 0; j < sampleCount; j++) {
+        const dx = gv.x - sampleCoords[j * 3];
+        const dy = gv.y - sampleCoords[j * 3 + 1];
+        const dz = gv.z - sampleCoords[j * 3 + 2];
+        const d = dx * dx + dy * dy + dz * dz;
+        if (d < d0) {
+          d3 = d2; j3 = j2;
+          d2 = d1; j2 = j1;
+          d1 = d0; j1 = j0;
+          d0 = d; j0 = j;
+        } else if (d < d1) {
+          d3 = d2; j3 = j2;
+          d2 = d1; j2 = j1;
+          d1 = d; j1 = j;
+        } else if (d < d2) {
+          d3 = d2; j3 = j2;
+          d2 = d; j2 = j;
+        } else if (d < d3) {
+          d3 = d; j3 = j;
+        }
+      }
+
+      if (d0 < 1e-7) {
+        for (let k = 0; k < 4; k++) {
+          skinIndices[i * 4 + k] = sampleBoneIdx[j0 * 4 + k];
+          skinWeights[i * 4 + k] = sampleBoneWt[j0 * 4 + k];
+        }
+        continue;
+      }
+
+      const candidates = [
+        { idx: j0, w: 1 / (d0 + 0.00012) },
+        { idx: j1, w: 0.7 / (d1 + 0.00012) },
+        { idx: j2, w: 0.45 / (d2 + 0.00012) },
+        { idx: j3, w: 0.25 / (d3 + 0.00012) },
+      ];
+      const boneAcc = new Map<number, number>();
+      for (const c of candidates) {
+        for (let k = 0; k < 4; k++) {
+          const w = sampleBoneWt[c.idx * 4 + k];
+          if (w <= 0.0001) continue;
+          const b = sampleBoneIdx[c.idx * 4 + k];
+          boneAcc.set(b, (boneAcc.get(b) || 0) + w * c.w);
+        }
+      }
+      const sorted = Array.from(boneAcc.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4);
+      const total = sorted.reduce((acc, e) => acc + e[1], 0) || 1;
+      for (let k = 0; k < 4; k++) {
+        skinIndices[i * 4 + k] = sorted[k] ? sorted[k][0] : 0;
+        skinWeights[i * 4 + k] = sorted[k] ? sorted[k][1] / total : 0;
+      }
+    }
+
+    rawGeo.setAttribute('skinIndex', new THREE.Uint16BufferAttribute(skinIndices, 4));
+    rawGeo.setAttribute('skinWeight', new THREE.Float32BufferAttribute(skinWeights, 4));
+
+    const srcMat = Array.isArray(o.material) ? o.material[0] : o.material;
+    const matClone = srcMat ? srcMat.clone() : new THREE.MeshStandardMaterial({ color: 0x64748b });
+    if (rawGeo.attributes.color && 'vertexColors' in matClone) {
+      matClone.vertexColors = true;
+    }
+
+    const skinned = new THREE.SkinnedMesh(rawGeo, matClone);
+    const slot = o.userData?.modularSlot || fallbackSlot;
+    skinned.name = `slot_${slot}`;
+    if (o.morphTargetDictionary && o.morphTargetInfluences) {
+      skinned.morphTargetDictionary = { ...o.morphTargetDictionary };
+      skinned.morphTargetInfluences = [...o.morphTargetInfluences];
+    }
+    skinned.userData.modularSlot = slot;
+    skinned.userData.partLabel = o.userData?.partLabel || o.name || fallbackLabel;
+    skinned.userData.isTransferredGarment = true;
+    if (o.userData?._paintTex) {
+      skinned.userData._paintTex = o.userData._paintTex;
+      skinned.userData._paintCanvas = o.userData._paintCanvas;
+    }
+    skinned.castShadow = true;
+    skinned.receiveShadow = true;
+    skinned.frustumCulled = false;
+    skinned.bind(targetSkeleton, new THREE.Matrix4());
+    results.push(skinned);
+  });
+
   return results;
 }
 

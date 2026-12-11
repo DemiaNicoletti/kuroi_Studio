@@ -431,8 +431,12 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     x: 0,
     y: 0,
     t: 0,
-    p: 0.72,
+    p: 0.24,
   });
+  const stageRafRef = useRef<number | null>(null);
+  const onionCacheRef = useRef<{ canvas: HTMLCanvasElement; sig: string } | null>(null);
+  const onionScratchRef = useRef<HTMLCanvasElement | null>(null);
+  const committedVecCacheRef = useRef<{ canvas: HTMLCanvasElement; sig: string } | null>(null);
   const selectionRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   const selectStartRef = useRef<{ x: number; y: number } | null>(null);
   const movingSelRef = useRef<{
@@ -598,56 +602,120 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
       ctx.restore();
     }
 
-    // Onion skin previous (1..5 frames back with progressive falloff)
-    if (onionPrevCount > 0 && activeFrameIndex > 0 && !playing) {
-      for (let d = onionPrevCount; d >= 1; d--) {
-        const targetIdx = activeFrameIndex - d;
-        if (targetIdx < 0) continue;
-        const off = makeBlankCanvas(canvasW, canvasH);
-        const octx = off.getContext('2d')!;
-        composeFrameToCtx(octx, targetIdx, {
-          includePaper: false,
-          includeCutout: true,
-          drawRigOverlay: false,
-        });
-        octx.globalCompositeOperation = 'source-atop';
-        octx.fillStyle = 'rgba(56, 189, 248, 0.72)';
-        octx.fillRect(0, 0, canvasW, canvasH);
-        ctx.save();
-        ctx.globalAlpha = Math.max(0.08, 0.34 / (1 + (d - 1) * 0.75));
-        ctx.drawImage(off, 0, 0);
-        ctx.restore();
+    // Onion skin cached composite (prevents re-rendering up to 10 frames on every move/hover!)
+    const hasOnion = !playing && ((onionPrevCount > 0 && activeFrameIndex > 0) || (onionNextCount > 0 && activeFrameIndex < frames.length - 1));
+    if (hasOnion) {
+      const onionSig = `${canvasW}x${canvasH}:${activeFrameIndex}:${onionPrevCount}:${onionNextCount}:${frames.length}:${cutoutRig.enabled}:${thumbTick}`;
+      let oCache = onionCacheRef.current;
+      if (!oCache || oCache.sig !== onionSig) {
+        const outCanvas =
+          oCache && oCache.canvas.width === canvasW && oCache.canvas.height === canvasH
+            ? oCache.canvas
+            : makeBlankCanvas(canvasW, canvasH);
+        const outCtx = outCanvas.getContext('2d')!;
+        outCtx.clearRect(0, 0, canvasW, canvasH);
+
+        let scratch = onionScratchRef.current;
+        if (!scratch || scratch.width !== canvasW || scratch.height !== canvasH) {
+          scratch = makeBlankCanvas(canvasW, canvasH);
+          onionScratchRef.current = scratch;
+        }
+        const sctx = scratch.getContext('2d')!;
+
+        if (onionPrevCount > 0 && activeFrameIndex > 0) {
+          for (let d = onionPrevCount; d >= 1; d--) {
+            const targetIdx = activeFrameIndex - d;
+            if (targetIdx < 0) continue;
+            sctx.globalCompositeOperation = 'source-over';
+            sctx.globalAlpha = 1;
+            sctx.clearRect(0, 0, canvasW, canvasH);
+            composeFrameToCtx(sctx, targetIdx, {
+              includePaper: false,
+              includeCutout: true,
+              drawRigOverlay: false,
+            });
+            sctx.globalCompositeOperation = 'source-atop';
+            sctx.fillStyle = 'rgba(56, 189, 248, 0.72)';
+            sctx.fillRect(0, 0, canvasW, canvasH);
+            outCtx.save();
+            outCtx.globalAlpha = Math.max(0.08, 0.34 / (1 + (d - 1) * 0.75));
+            outCtx.drawImage(scratch, 0, 0);
+            outCtx.restore();
+          }
+        }
+
+        if (onionNextCount > 0 && activeFrameIndex < frames.length - 1) {
+          for (let d = onionNextCount; d >= 1; d--) {
+            const targetIdx = activeFrameIndex + d;
+            if (targetIdx >= frames.length) continue;
+            sctx.globalCompositeOperation = 'source-over';
+            sctx.globalAlpha = 1;
+            sctx.clearRect(0, 0, canvasW, canvasH);
+            composeFrameToCtx(sctx, targetIdx, {
+              includePaper: false,
+              includeCutout: true,
+              drawRigOverlay: false,
+            });
+            sctx.globalCompositeOperation = 'source-atop';
+            sctx.fillStyle = 'rgba(52, 211, 153, 0.72)';
+            sctx.fillRect(0, 0, canvasW, canvasH);
+            outCtx.save();
+            outCtx.globalAlpha = Math.max(0.08, 0.3 / (1 + (d - 1) * 0.75));
+            outCtx.drawImage(scratch, 0, 0);
+            outCtx.restore();
+          }
+        }
+
+        oCache = { canvas: outCanvas, sig: onionSig };
+        onionCacheRef.current = oCache;
       }
+      ctx.drawImage(oCache.canvas, 0, 0);
     }
 
-    // Onion skin next (1..5 posterior frames — works even when activeFrameIndex === 0!)
-    if (onionNextCount > 0 && activeFrameIndex < frames.length - 1 && !playing) {
-      for (let d = onionNextCount; d >= 1; d--) {
-        const targetIdx = activeFrameIndex + d;
-        if (targetIdx >= frames.length) continue;
-        const off = makeBlankCanvas(canvasW, canvasH);
-        const octx = off.getContext('2d')!;
-        composeFrameToCtx(octx, targetIdx, {
-          includePaper: false,
-          includeCutout: true,
-          drawRigOverlay: false,
-        });
-        octx.globalCompositeOperation = 'source-atop';
-        octx.fillStyle = 'rgba(52, 211, 153, 0.72)';
-        octx.fillRect(0, 0, canvasW, canvasH);
+    // Active frame raster layers + cached vectors + cutout
+    const fr = frames[activeFrameIndex];
+    if (fr) {
+      for (const layer of fr.layers) {
+        if (!layer.visible) continue;
+        const buf = getLayerCanvas(fr.id, layer.id);
         ctx.save();
-        ctx.globalAlpha = Math.max(0.08, 0.3 / (1 + (d - 1) * 0.75));
-        ctx.drawImage(off, 0, 0);
+        ctx.globalAlpha = layer.opacity;
+        ctx.globalCompositeOperation = layer.blendMode;
+        ctx.drawImage(buf, 0, 0);
         ctx.restore();
       }
+      const vecs = fr.vectors || [];
+      if (vecs.length > 0) {
+        const drawNodes = tool === 'vector_edit' && !playing;
+        const vecSig = `${canvasW}x${canvasH}:${fr.id}:${vecs.length}:${vecs[vecs.length - 1]?.id ?? ''}:${drawNodes}:${selectedVec?.strokeIdx ?? -1}:${selectedVec?.nodeIdx ?? -1}:${thumbTick}`;
+        let vCache = committedVecCacheRef.current;
+        if (!vCache || vCache.sig !== vecSig || vectorDragRef.current) {
+          const vCanvas =
+            vCache && vCache.canvas.width === canvasW && vCache.canvas.height === canvasH
+              ? vCache.canvas
+              : makeBlankCanvas(canvasW, canvasH);
+          const vctx = vCanvas.getContext('2d')!;
+          vctx.clearRect(0, 0, canvasW, canvasH);
+          renderVectorStrokesToCtx(
+            vctx,
+            vecs,
+            drawNodes,
+            selectedVec?.strokeIdx ?? -1,
+            selectedVec?.nodeIdx ?? -1
+          );
+          vCache = { canvas: vCanvas, sig: vecSig };
+          committedVecCacheRef.current = vCache;
+        }
+        ctx.drawImage(vCache.canvas, 0, 0);
+      }
+      if (cutoutRig.enabled) {
+        const evaluated =
+          cutoutRig.keyframes.length > 0 && !cutoutDragRef.current
+            ? evaluateCutoutRigAtFrame(cutoutRig, activeFrameIndex)
+            : { ...cutoutRig, bones: applyAllIK2D(cutoutRig) };
+        renderCutoutRigToContext(ctx, evaluated, tool === 'cutout' && !playing);
+      }
     }
-
-    composeFrameToCtx(ctx, activeFrameIndex, {
-      includePaper: false,
-      includeCutout: true,
-      drawRigOverlay: tool === 'cutout' && !playing,
-      drawVectorNodes: tool === 'vector_edit' && !playing,
-    });
 
     // Live vector stroke currently being drawn
     if (activeVectorStrokeRef.current) {
@@ -829,6 +897,11 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     previewAnimCamera,
     evaluateCameraAtFrame,
     composeFrameToCtx,
+    frames,
+    getLayerCanvas,
+    cutoutRig,
+    selectedVec,
+    thumbTick,
     tool,
     brush.color,
     brush.size,
@@ -839,6 +912,20 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     perspGuide,
     pendingTransform,
   ]);
+
+  const scheduleStageRender = useCallback(() => {
+    if (stageRafRef.current !== null) return;
+    stageRafRef.current = requestAnimationFrame(() => {
+      stageRafRef.current = null;
+      renderStage();
+    });
+  }, [renderStage]);
+
+  useEffect(() => {
+    return () => {
+      if (stageRafRef.current !== null) cancelAnimationFrame(stageRafRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     registerCustomBrushes(customBrushes);
@@ -1174,6 +1261,12 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
       opacity: p.defaultOpacity,
       grain: p.defaultGrain,
       smoothing: p.defaultSmoothing,
+      pressureOpacity:
+        presetId !== 'gpen' &&
+        presetId !== 'fineliner' &&
+        presetId !== 'marupen' &&
+        presetId !== 'fude' &&
+        presetId !== 'sumi',
       spacingOverride: undefined,
       hardnessOverride: undefined,
       taperStrength: undefined,
@@ -1579,7 +1672,7 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     [viewRot, viewZoom, canvasW, canvasH, previewAnimCamera, activeFrameIndex, evaluateCameraAtFrame]
   );
 
-  const readPressure = (e: React.PointerEvent, distMoved = 0, dt = 16, prevP = 0.72) => {
+  const readPressure = (e: { pointerType: string; pressure: number }, distMoved = 0, dt = 16, prevP = 0.24) => {
     return computePointerPressure(e, distMoved, dt, prevP);
   };
 
@@ -1730,7 +1823,7 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
       e.currentTarget.setPointerCapture(e.pointerId);
       drawingRef.current = true;
       strokeStartRef.current = { x: p.x, y: p.y };
-      const initPress = readPressure(e, 0, 16, 0.72);
+      const initPress = readPressure(e, 0, 16, 0.24);
       lastPtrRef.current = { x: p.x, y: p.y, t: performance.now(), p: initPress };
       const inheritTipId = vectorInheritCustom ? brush.customBrushId : undefined;
       activeVectorStrokeRef.current = {
@@ -1958,7 +2051,7 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     pushSnapshot();
     drawingRef.current = true;
     strokeStartRef.current = { x: p.x, y: p.y };
-    const initPress = readPressure(e, 0, 16, 0.72);
+    const initPress = readPressure(e, 0, 16, 0.24);
     lastPtrRef.current = { x: p.x, y: p.y, t: performance.now(), p: initPress };
 
     const isPenEraserEnd = e.pointerType === 'pen' && (e.button === 5 || (e.buttons & 32) !== 0);
@@ -2098,7 +2191,7 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
       if (Math.hypot(snapped.x - last.x, snapped.y - last.y) >= 3.5 || Math.abs(press - last.p) >= 0.08) {
         if (pts.length < 1200) {
           pts.push({ x: snapped.x, y: snapped.y, p: press });
-          renderStage();
+          scheduleStageRender();
         }
       }
       return;
@@ -2180,7 +2273,7 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
 
     if (!drawingRef.current) {
       if (e.pointerType !== 'touch' && (tool in BRUSH_PRESETS || tool === 'vector_pencil' || tool === 'vector_ink')) {
-        renderStage();
+        scheduleStageRender();
       }
       return;
     }
@@ -2196,22 +2289,43 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
       : { ...brush, preset: tool as BrushPresetId };
 
     const now = performance.now();
-    const distMoved = Math.hypot(p.x - lastPtrRef.current.x, p.y - lastPtrRef.current.y);
-    const press = readPressure(e, distMoved, now - lastPtrRef.current.t, lastPtrRef.current.p);
-    lastPtrRef.current = { x: p.x, y: p.y, t: now, p: press };
+    const coalesced = (e.nativeEvent as PointerEvent & { getCoalescedEvents?: () => PointerEvent[] }).getCoalescedEvents?.();
+    if (coalesced && coalesced.length > 1) {
+      for (const ce of coalesced) {
+        const cp = screenToCanvas(ce.clientX, ce.clientY);
+        const cDist = Math.hypot(cp.x - lastPtrRef.current.x, cp.y - lastPtrRef.current.y);
+        const cNow = ce.timeStamp || now;
+        const cPress = readPressure(ce, cDist, Math.max(2, cNow - lastPtrRef.current.t), lastPtrRef.current.p);
+        lastPtrRef.current = { x: cp.x, y: cp.y, t: cNow, p: cPress };
+        const snapped = snapStrokePointToRulers(strokeStartRef.current, cp, canvasW, canvasH, perspGuide, false);
+        strokeEngineRef.current.move(ctx, { x: snapped.x, y: snapped.y, pressure: cPress }, activeSettings);
+        if (symmetryX) {
+          mirrorEngineRef.current.move(
+            ctx,
+            { x: canvasW - snapped.x, y: snapped.y, pressure: cPress },
+            activeSettings
+          );
+        }
+      }
+      hoverCanvasPtRef.current = lastPtrRef.current;
+    } else {
+      const distMoved = Math.hypot(p.x - lastPtrRef.current.x, p.y - lastPtrRef.current.y);
+      const press = readPressure(e, distMoved, now - lastPtrRef.current.t, lastPtrRef.current.p);
+      lastPtrRef.current = { x: p.x, y: p.y, t: now, p: press };
 
-    const snapped = snapStrokePointToRulers(strokeStartRef.current, p, canvasW, canvasH, perspGuide, false);
-    strokeEngineRef.current.move(ctx, { x: snapped.x, y: snapped.y, pressure: press }, activeSettings);
+      const snapped = snapStrokePointToRulers(strokeStartRef.current, p, canvasW, canvasH, perspGuide, false);
+      strokeEngineRef.current.move(ctx, { x: snapped.x, y: snapped.y, pressure: press }, activeSettings);
 
-    if (symmetryX) {
-      mirrorEngineRef.current.move(
-        ctx,
-        { x: canvasW - snapped.x, y: snapped.y, pressure: press },
-        activeSettings
-      );
+      if (symmetryX) {
+        mirrorEngineRef.current.move(
+          ctx,
+          { x: canvasW - snapped.x, y: snapped.y, pressure: press },
+          activeSettings
+        );
+      }
     }
 
-    renderStage();
+    scheduleStageRender();
   };
 
   const handleStagePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -2316,6 +2430,10 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     }
 
     if (drawingRef.current && fr && ly) {
+      if (stageRafRef.current !== null) {
+        cancelAnimationFrame(stageRafRef.current);
+        stageRafRef.current = null;
+      }
       const p = screenToCanvas(e.clientX, e.clientY);
       const snapped = snapStrokePointToRulers(strokeStartRef.current, p, canvasW, canvasH, perspGuide, false);
       const press = readPressure(e, 0, 16, lastPtrRef.current.p);
@@ -2325,11 +2443,11 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
       const activeSettings: BrushSettings = isPenEraserEnd
         ? { ...brush, preset: 'eraser', customBrushId: undefined }
         : { ...brush, preset: tool as BrushPresetId };
-      strokeEngineRef.current.end(ctx, { x: snapped.x, y: snapped.y, pressure: press }, activeSettings);
+      strokeEngineRef.current.end(ctx, { x: snapped.x, y: snapped.y, pressure: Math.min(0.42, press) }, activeSettings);
       if (symmetryX) {
         mirrorEngineRef.current.end(
           ctx,
-          { x: canvasW - snapped.x, y: snapped.y, pressure: press },
+          { x: canvasW - snapped.x, y: snapped.y, pressure: Math.min(0.42, press) },
           activeSettings
         );
       }
@@ -3620,7 +3738,10 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
     { id: 'charcoal', label: 'Carvão', icon: <Brush className="h-4 w-4" /> },
     { id: 'smudge', label: 'Esfuminho', icon: <Droplet className="h-4 w-4 text-sky-300" /> },
     { id: 'gpen', label: 'Nanquim', icon: <Brush className="h-4 w-4 opacity-80" /> },
+    { id: 'marupen', label: 'Maru-Pen', icon: <Pencil className="h-4 w-4 text-sky-300" /> },
     { id: 'fineliner', label: 'Ponta Fina', icon: <Pencil className="h-4 w-4 text-emerald-300" /> },
+    { id: 'fude', label: 'Fude', icon: <Brush className="h-4 w-4 text-amber-300" /> },
+    { id: 'vfx', label: 'VFX Glow', icon: <Sparkles className="h-4 w-4 text-cyan-300" /> },
     { id: 'vector_pencil', label: 'Vetor', icon: <Spline className="h-4 w-4 text-[#38bdf8]" />, shortcut: 'V' },
     { id: 'vector_edit', label: 'Nós Vetor', icon: <GitCommitHorizontal className="h-4 w-4" /> },
     { id: 'eraser', label: 'Borracha', icon: <Eraser className="h-4 w-4" />, shortcut: 'E' },
@@ -3822,9 +3943,12 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
                   <option value="charcoal">Carvão Krita</option>
                   <option value="chalk">Pastel / Giz</option>
                   <option value="sumi">Pincel Sumi-e</option>
+                  <option value="fude">Pincel Fude</option>
                   <option value="marker">Marcador</option>
                   <option value="gpen">Nanquim G-Pen</option>
+                  <option value="marupen">Maru-Pen</option>
                   <option value="fineliner">Nanquim Ponta Fina</option>
+                  <option value="vfx">VFX Glow Cel</option>
                 </select>
               </div>
               <label className="flex items-center justify-between gap-2 text-[11px] text-sky-200 cursor-pointer">
@@ -4043,14 +4167,14 @@ export const Anim2DStudio: React.FC<Anim2DStudioProps> = ({
                         <div className="flex justify-between">
                           <span>Ponta Agulha (Afinamento Extra)</span>
                           <span className="font-mono-num text-[#38bdf8]">
-                            {brush.tipSharpness ?? (brush.preset === 'gpen' || brush.preset === 'fineliner' ? 55 : 20)}%
+                            {brush.tipSharpness ?? (brush.preset === 'gpen' || brush.preset === 'fineliner' || brush.preset === 'marupen' ? 58 : brush.preset === 'fude' || brush.preset === 'vfx' ? 48 : 20)}%
                           </span>
                         </div>
                         <input
                           type="range"
                           min={0}
                           max={100}
-                          value={brush.tipSharpness ?? (brush.preset === 'gpen' || brush.preset === 'fineliner' ? 55 : 20)}
+                          value={brush.tipSharpness ?? (brush.preset === 'gpen' || brush.preset === 'fineliner' || brush.preset === 'marupen' ? 58 : brush.preset === 'fude' || brush.preset === 'vfx' ? 48 : 20)}
                           onChange={(e) => setBrush((b) => ({ ...b, tipSharpness: Number(e.target.value) }))}
                           className="w-full accent-[#4f8ff7]"
                         />

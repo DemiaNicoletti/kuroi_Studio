@@ -1,7 +1,9 @@
+import type { StudioMode } from '../types/studio';
+
 export interface AutoBackupPayload {
   version: string;
   savedAt: string;
-  activeMode: 'anim2d' | 'manga' | 'studio3d';
+  activeMode: StudioMode;
   anim2d: unknown;
   manga: unknown;
   studio3d: unknown;

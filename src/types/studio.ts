@@ -1,4 +1,4 @@
-export type StudioMode = 'anim2d' | 'manga' | 'studio3d';
+export type StudioMode = 'anim2d' | 'manga' | 'prep3d' | 'studio3d';
 
 export type BrushPresetId =
   | 'pencil_hb'
@@ -8,10 +8,13 @@ export type BrushPresetId =
   | 'chalk'
   | 'smudge'
   | 'gpen'
+  | 'marupen'
   | 'fineliner'
+  | 'fude'
   | 'sumi'
   | 'marker'
   | 'airbrush'
+  | 'vfx'
   | 'splatter'
   | 'screentone'
   | 'eraser';
@@ -261,6 +264,7 @@ export interface MangaPanel {
   borderWidth: number;
   screentone: ScreentoneType;
   artwork?: MangaPanelArtwork;
+  clipLocked?: boolean;
 }
 
 export interface MangaBubble {
